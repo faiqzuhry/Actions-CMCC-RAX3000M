@@ -18,26 +18,23 @@ permissions:
 env:
   SOURCE_REPO: https://github.com/tfnhui/immortalwrt-mt798x-25.12
   SOURCE_COMMIT: 5682ac8787f65e56a2d6555440a687535f59531b
-  SOURCE_EXPECTED_SYNC: ae65e1de69971b5a2e3cf7e39390ee93f274d488
   CONFIG_FILE: rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config
 
-  MODEM_REPO: https://github.com/fildunsky/luci-app-5gmodem.git
+  MODEM_FEED: https://github.com/fildunsky/luci-app-5gmodem.git
 
   OPENCLASH_REPO: https://github.com/Yogxx/OpenClash.git
   OPENCLASH_TAG: v0.47.156
 
   TINYFM_REPO: https://github.com/Yogxx/tinyfm-snapshot.git
-  TAILSCALE_REPO: https://github.com/Yogxx/luci-app-tailscale-community.git
+  TAILSCALE_LUCI_REPO: https://github.com/Yogxx/luci-app-tailscale-community.git
 
   SPEEDTEST_REPO: https://github.com/MrManiesh/luci-app-speedtest-onyx.git
-
   NETMONITOR_REPO: https://github.com/rizkikotet-dev/luci-app-netmonitor.git
   NETMONITOR_TAG: v1.0.1
 
   CARBON_REPO: https://github.com/mrjoechen/luci-theme-carbon.git
 
   TZ: Asia/Jakarta
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
 
 jobs:
   build:
@@ -45,69 +42,78 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Checkout workflow repository
+      - name: Checkout build configuration
         uses: actions/checkout@v4
-
-      - name: Restore CCache
-        uses: actions/cache@v4
-        with:
-          path: .ccache
-          key: immortalwrt-rax3000m-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            immortalwrt-rax3000m-${{ runner.os }}-
 
       - name: Install dependencies
         run: |
-          sudo timedatectl set-timezone "$TZ"
           sudo apt-get update
-
           sudo apt-get install -y \
             build-essential clang flex bison g++ gawk \
             gcc-multilib g++-multilib gettext git \
             libncurses-dev libssl-dev python3 python3-pip \
-            python3-setuptools python3-dev rsync unzip \
-            zlib1g-dev file wget curl jq xsltproc swig \
-            time dos2unix libelf-dev ecj fastjar \
-            java-propose-classpath libxml-parser-perl \
-            libusb-1.0-0-dev device-tree-compiler \
-            qemu-utils mkisofs p7zip-full zip tar ccache
+            python3-setuptools rsync unzip zlib1g-dev \
+            file wget curl jq time xsltproc \
+            device-tree-compiler libelf-dev ecj fastjar \
+            java-propose-classpath swig libpython3-dev \
+            qemu-utils rename patch ccache pigz zstd \
+            p7zip-full
 
-          sudo apt-get clean
-
-          mkdir -p "$CCACHE_DIR"
-          ccache -M 5G
-
-          echo "===== CCACHE VERSION ====="
-          ccache --version
-          ccache -s
+      - name: Restore CCache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: rax3000m-build3-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            rax3000m-build3-${{ runner.os }}-
 
       - name: Clone ImmortalWrt source
         run: |
-          git clone "$SOURCE_REPO" immortalwrt
-          cd immortalwrt
-
+          git clone "$SOURCE_REPO" openwrt
+          cd openwrt
           git checkout "$SOURCE_COMMIT"
 
-          echo "===== SOURCE VERSION ====="
-          git log -1 --oneline
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          git log -1 --format='%H %s'
 
-          ACTUAL_COMMIT="$(git rev-parse HEAD)"
+      - name: Prepare Speedtest Onyx custom feed
+        run: |
+          cd openwrt
 
-          if [ "$ACTUAL_COMMIT" != "$SOURCE_COMMIT" ]; then
-            echo "ERROR: Source commit does not match!"
-            exit 1
+          mkdir -p custom-feeds/speedtest
+
+          git clone --depth 1 \
+            "$SPEEDTEST_REPO" \
+            custom-feeds/speedtest/luci-app-speedtest-onyx
+
+          test -f custom-feeds/speedtest/luci-app-speedtest-onyx/Makefile
+
+          echo "===== SPEEDTEST MAKEFILE ====="
+          grep -E 'LUCI_TITLE|LUCI_DEPENDS|PKG_NAME|PKGARCH|include.*luci.mk' \
+            custom-feeds/speedtest/luci-app-speedtest-onyx/Makefile || true
+
+          # Register the local custom feed.
+          if ! grep -q 'src-link speedtest ' feeds.conf.default; then
+            echo "src-link speedtest $PWD/custom-feeds/speedtest" \
+              >> feeds.conf.default
           fi
 
-          echo "Source commit verified."
-          echo "Expected sync reference: $SOURCE_EXPECTED_SYNC"
+          echo "===== SPEEDTEST FEED REGISTERED ====="
+          tail -n 5 feeds.conf.default
 
-      - name: Register modem feed and install standard feeds
-        working-directory: immortalwrt
+      - name: Update and install feeds
         run: |
-          echo "===== REGISTER MODEM FEED ====="
+          cd openwrt
 
-          if ! grep -q '^src-git modem ' feeds.conf.default; then
-            echo "src-git modem $MODEM_REPO" >> feeds.conf.default
+          # Remove upstream OpenClash feed to avoid package conflict.
+          sed -i '/^[[:space:]]*src-git[[:space:]]\+openclash[[:space:]]/d' \
+            feeds.conf.default
+
+          rm -rf feeds/openclash package/feeds/openclash
+
+          # Register 5G modem feed.
+          if ! grep -q 'luci-app-5gmodem' feeds.conf.default; then
+            echo "src-git modem $MODEM_FEED" >> feeds.conf.default
           fi
 
           echo "===== UPDATE FEEDS ====="
@@ -117,249 +123,165 @@ jobs:
           ./scripts/feeds install -a
 
           echo "===== INSTALL MODEM FEED ====="
-          ./scripts/feeds install -a -p modem
+          ./scripts/feeds install -p modem -a
 
-      - name: Add Speedtest Onyx local feed
-        working-directory: immortalwrt
-        run: |
-          echo "===== CLONE SPEEDTEST ONYX SOURCE ====="
+          echo "===== INSTALL SPEEDTEST ONYX FEED ====="
+          ./scripts/feeds install -p speedtest luci-app-speedtest-onyx
 
-          git clone --depth 1 \
-            "$SPEEDTEST_REPO" \
-            speedtest-source
-
-          echo "===== VERIFY SPEEDTEST MAKEFILE ====="
-
-          if [ ! -f speedtest-source/Makefile ]; then
-            echo "ERROR: Speedtest Onyx Makefile not found!"
-            find speedtest-source -maxdepth 4 -name Makefile -print
-            exit 1
-          fi
-
-          grep -E 'PKG_NAME|LUCI_TITLE|LUCI_DEPENDS' \
-            speedtest-source/Makefile || true
-
-          echo "===== CREATE LOCAL FEED STRUCTURE ====="
-
-          mkdir -p custom-feeds/speedtest/luci-app-speedtest-onyx
-
-          cp -a speedtest-source/. \
-            custom-feeds/speedtest/luci-app-speedtest-onyx/
-
-          test -f \
-            custom-feeds/speedtest/luci-app-speedtest-onyx/Makefile
-
-          echo "===== REGISTER LOCAL SPEEDTEST FEED ====="
-
-          SPEEDTEST_FEED_PATH="$PWD/custom-feeds/speedtest"
-
-          if ! grep -q '^src-link speedtest ' feeds.conf.default; then
-            echo "src-link speedtest $SPEEDTEST_FEED_PATH" \
-              >> feeds.conf.default
-          fi
-
-          echo "===== UPDATE SPEEDTEST FEED ====="
-          ./scripts/feeds update speedtest
-
-          echo "===== INSTALL SPEEDTEST PACKAGE ====="
-          ./scripts/feeds install -a -p speedtest
-
-          echo "===== VERIFY INSTALLED SPEEDTEST ====="
-
-          if [ ! -f \
-            package/feeds/speedtest/luci-app-speedtest-onyx/Makefile ]; then
-            echo "ERROR: Speedtest package was not installed!"
-            find package/feeds -maxdepth 4 -name Makefile -print
-            exit 1
-          fi
-
-          echo "Speedtest Onyx feed installed."
-
-      - name: Add OpenClash Yogxx
-        working-directory: immortalwrt
-        run: |
-          echo "===== CLONE OPENCLASH YOGXX ====="
-
-          git clone --depth 1 \
-            --branch "$OPENCLASH_TAG" \
-            "$OPENCLASH_REPO" \
-            openclash-source
-
-          if [ ! -f openclash-source/luci-app-openclash/Makefile ]; then
-            echo "ERROR: OpenClash Makefile not found!"
-            find openclash-source -maxdepth 4 -name Makefile -print
-            exit 1
-          fi
-
-          rm -rf package/luci-app-openclash
-          mkdir -p package/luci-app-openclash
-
-          cp -a openclash-source/luci-app-openclash/. \
-            package/luci-app-openclash/
-
-          test -f package/luci-app-openclash/Makefile
-
-          echo "OpenClash Yogxx installed."
-
-      - name: Add TinyFM Yogxx
-        working-directory: immortalwrt
-        run: |
-          echo "===== CLONE TINYFM YOGXX ====="
-
-          git clone --depth 1 \
-            "$TINYFM_REPO" \
-            tinyfm-source
-
-          if [ ! -f tinyfm-source/luci-app-tinyfm/Makefile ]; then
-            echo "ERROR: TinyFM Makefile not found!"
-            find tinyfm-source -maxdepth 4 -name Makefile -print
-            exit 1
-          fi
-
-          rm -rf package/luci-app-tinyfm
-          mkdir -p package/luci-app-tinyfm
-
-          cp -a tinyfm-source/luci-app-tinyfm/. \
-            package/luci-app-tinyfm/
-
-          test -f package/luci-app-tinyfm/Makefile
-
-          echo "TinyFM Yogxx installed."
-
-      - name: Add Tailscale Community Yogxx
-        working-directory: immortalwrt
-        run: |
-          echo "===== CLONE TAILSCALE COMMUNITY ====="
-
-          git clone --depth 1 \
-            "$TAILSCALE_REPO" \
-            tailscale-source
-
-          if [ ! -f tailscale-source/Makefile ]; then
-            echo "ERROR: Tailscale Makefile not found!"
-            find tailscale-source -maxdepth 4 -name Makefile -print
-            exit 1
-          fi
-
-          rm -rf package/luci-app-tailscale-community
-          mkdir -p package/luci-app-tailscale-community
-
-          cp -a tailscale-source/. \
-            package/luci-app-tailscale-community/
-
-          test -f package/luci-app-tailscale-community/Makefile
-
-          echo "Tailscale Community installed."
-
-      - name: Add Netmonitor
-        working-directory: immortalwrt
-        run: |
-          echo "===== CLONE NETMONITOR ====="
-
-          git clone --depth 1 \
-            --branch "$NETMONITOR_TAG" \
-            "$NETMONITOR_REPO" \
-            package/luci-app-netmonitor
-
-          test -f package/luci-app-netmonitor/Makefile
-
-          echo "Netmonitor $NETMONITOR_TAG installed."
-
-      - name: Add Carbon theme
-        working-directory: immortalwrt
-        run: |
-          echo "===== CLONE CARBON THEME ====="
-
-          git clone --depth 1 \
-            "$CARBON_REPO" \
-            package/luci-theme-carbon
-
-          test -f package/luci-theme-carbon/Makefile
-
-          echo "Carbon theme installed."
-
-      - name: Check custom packages
-        working-directory: immortalwrt
-        run: |
-          echo "===== CHECK OPENCLASH ====="
-          test -f package/luci-app-openclash/Makefile
-          echo "OpenClash OK"
-
-          echo "===== CHECK TINYFM ====="
-          test -f package/luci-app-tinyfm/Makefile
-          echo "TinyFM OK"
-
-          echo "===== CHECK TAILSCALE ====="
-          test -f package/luci-app-tailscale-community/Makefile
-          echo "Tailscale OK"
-
-          echo "===== CHECK SPEEDTEST ====="
           test -f \
             package/feeds/speedtest/luci-app-speedtest-onyx/Makefile
-          echo "Speedtest Onyx OK"
 
-          echo "===== CHECK NETMONITOR ====="
-          test -f package/luci-app-netmonitor/Makefile
-          echo "Netmonitor OK"
+          echo "Speedtest Onyx feed installation successful."
 
-          echo "===== CHECK CARBON ====="
-          test -f package/luci-theme-carbon/Makefile
-          echo "Carbon OK"
-
-          echo "===== CHECK MODEM ====="
-          find package/feeds/modem -name Makefile -print || true
-
-          echo "All custom package checks completed."
-
-      - name: Configure firmware
-        working-directory: immortalwrt
+      - name: Add requested applications
         run: |
-          echo "===== LOAD RAX3000M CONFIG ====="
+          cd openwrt
+          mkdir -p feeds/luci/applications
 
-          if [ ! -f "$GITHUB_WORKSPACE/$CONFIG_FILE" ]; then
-            echo "ERROR: Configuration file not found!"
+          # OpenClash Yogxx
+          git clone --depth 1 --single-branch \
+            --branch "$OPENCLASH_TAG" \
+            "$OPENCLASH_REPO" /tmp/yogxx-openclash
+
+          test -f /tmp/yogxx-openclash/luci-app-openclash/Makefile
+
+          rm -rf feeds/luci/applications/luci-app-openclash
+
+          cp -a /tmp/yogxx-openclash/luci-app-openclash \
+            feeds/luci/applications/
+
+          # TinyFM Yogxx
+          git clone --depth 1 \
+            "$TINYFM_REPO" /tmp/yogxx-tinyfm
+
+          test -f /tmp/yogxx-tinyfm/luci-app-tinyfm/Makefile
+
+          rm -rf feeds/luci/applications/luci-app-tinyfm
+          mkdir -p feeds/luci/applications/luci-app-tinyfm
+
+          cp -a /tmp/yogxx-tinyfm/luci-app-tinyfm/. \
+            feeds/luci/applications/luci-app-tinyfm/
+
+          # Tailscale Community
+          echo "===== INSTALL TAILSCALE COMMUNITY ====="
+
+          git clone --depth 1 \
+            "$TAILSCALE_LUCI_REPO" /tmp/yogxx-tailscale
+
+          if [ ! -f /tmp/yogxx-tailscale/Makefile ]; then
+            echo "ERROR: Tailscale Makefile not found!"
+            find /tmp/yogxx-tailscale -maxdepth 4 -name Makefile
             exit 1
           fi
+
+          rm -rf feeds/luci/applications/luci-app-tailscale-community
+          mkdir -p feeds/luci/applications/luci-app-tailscale-community
+
+          cp -a /tmp/yogxx-tailscale/. \
+            feeds/luci/applications/luci-app-tailscale-community/
+
+          test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
+
+          echo "Tailscale Community installed successfully."
+
+          # Netmonitor v1.0.1
+          git clone --depth 1 --single-branch \
+            --branch "$NETMONITOR_TAG" \
+            "$NETMONITOR_REPO" /tmp/luci-app-netmonitor
+
+          test -f /tmp/luci-app-netmonitor/Makefile
+
+          grep -q 'PKG_VERSION:=1.0.1' \
+            /tmp/luci-app-netmonitor/Makefile
+
+          rm -rf feeds/luci/applications/luci-app-netmonitor
+
+          cp -a /tmp/luci-app-netmonitor \
+            feeds/luci/applications/luci-app-netmonitor
+
+          # Carbon theme
+          git clone --depth 1 \
+            "$CARBON_REPO" package/luci-theme-carbon
+
+          # Validate package sources.
+          test -f feeds/luci/applications/luci-app-openclash/Makefile
+          test -f feeds/luci/applications/luci-app-tinyfm/Makefile
+          test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
+          test -f feeds/luci/applications/luci-app-netmonitor/Makefile
+          test -f package/luci-theme-carbon/Makefile
+
+      - name: Register LuCI applications
+        run: |
+          cd openwrt
+
+          mkdir -p package/feeds/luci
+
+          for pkg in \
+            luci-app-openclash \
+            luci-app-tinyfm \
+            luci-app-tailscale-community \
+            luci-app-netmonitor; do
+
+            test -f "feeds/luci/applications/$pkg/Makefile"
+
+            rm -rf "package/feeds/luci/$pkg"
+
+            ln -s "../../../feeds/luci/applications/$pkg" \
+              "package/feeds/luci/$pkg"
+
+            test -f "package/feeds/luci/$pkg/Makefile"
+          done
+
+          test -f \
+            package/feeds/speedtest/luci-app-speedtest-onyx/Makefile
+
+          if [ -e feeds/openclash ] || \
+             [ -e package/feeds/openclash/luci-app-openclash ]; then
+            echo "ERROR: Unexpected upstream OpenClash feed."
+            exit 1
+          fi
+
+      - name: Configure firmware
+        run: |
+          cd openwrt
+
+          test -f "$GITHUB_WORKSPACE/$CONFIG_FILE"
 
           cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
 
-          echo "===== ORIGINAL SAMBA CONFIG ====="
-          grep -inE 'samba4|samba' .config || true
-
-          echo "===== REMOVE INHERITED SAMBA4 ====="
-
+          # Remove Samba4 selections BEFORE defconfig.
           sed -i -E \
-            '/^CONFIG_PACKAGE_[^=]*samba4[^=]*=/Id' .config
+            '/^CONFIG_PACKAGE_[^=]*[Ss][Aa][Mm][Bb][Aa]4[^=]*=/d' \
+            .config
 
+          if grep -Ei \
+            '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
+            echo "ERROR: Samba4 still enabled in base config."
+            exit 1
+          fi
+
+          # Enable requested packages and Speedtest dependencies.
           cat >> .config <<'EOF'
-          # CONFIG_PACKAGE_luci-app-samba4 is not set
-          # CONFIG_PACKAGE_samba4-server is not set
-          # CONFIG_PACKAGE_samba4-client is not set
-          # CONFIG_PACKAGE_samba4-libs is not set
-          # CONFIG_PACKAGE_samba4-utils is not set
-          EOF
-
-          echo "===== ENABLE BUILD 3 PACKAGES ====="
-
-          cat >> .config <<'EOF'
-
-          CONFIG_CCACHE=y
-
           CONFIG_PACKAGE_luci-app-openclash=y
           CONFIG_PACKAGE_luci-app-tinyfm=y
-
           CONFIG_PACKAGE_luci-app-tailscale-community=y
           CONFIG_PACKAGE_tailscale=y
 
           CONFIG_PACKAGE_luci-app-speedtest-onyx=y
-          CONFIG_PACKAGE_luci-app-netmonitor=y
-          CONFIG_PACKAGE_luci-app-5gmodem=y
+          CONFIG_PACKAGE_luci-base=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_ca-bundle=y
+          CONFIG_PACKAGE_jq=y
+          CONFIG_PACKAGE_tar=y
 
+          CONFIG_PACKAGE_luci-app-netmonitor=y
           CONFIG_PACKAGE_netdata=y
           CONFIG_PACKAGE_vnstat2=y
           CONFIG_PACKAGE_vnstati2=y
           CONFIG_PACKAGE_coreutils=y
           CONFIG_PACKAGE_coreutils-stat=y
+
+          CONFIG_PACKAGE_luci-app-5gmodem=y
 
           CONFIG_PACKAGE_luci-theme-carbon=y
 
@@ -378,284 +300,319 @@ jobs:
           CONFIG_PACKAGE_kmod-usb-serial-option=y
           CONFIG_PACKAGE_kmod-usb-serial-qualcomm=y
           CONFIG_PACKAGE_kmod-usb-wdm=y
-
-          # Samba4 disabled
-          # CONFIG_PACKAGE_luci-app-samba4 is not set
-          # CONFIG_PACKAGE_samba4-server is not set
-          # CONFIG_PACKAGE_samba4-client is not set
-          # CONFIG_PACKAGE_samba4-libs is not set
-          # CONFIG_PACKAGE_samba4-utils is not set
           EOF
 
-          echo "===== ROUTER CONFIGURATION ====="
+          # LAN IP 192.168.2.1
+          sed -i 's/192\.168\.1\.1/192.168.2.1/g' \
+            package/base-files/files/bin/config_generate
 
-          mkdir -p files/etc/uci-defaults
+          # Conntrack max 65535.
+          grep -q 'net.netfilter.nf_conntrack_max=65535' \
+            package/base-files/files/etc/sysctl.conf || \
+            echo 'net.netfilter.nf_conntrack_max=65535' \
+            >> package/base-files/files/etc/sysctl.conf
 
-          cat > files/etc/uci-defaults/99-build3-settings <<'EOF'
-          #!/bin/sh
+          # NTP servers.
+          sed -i 's/0\.openwrt\.pool\.ntp\.org/ntp.aliyun.com/g' \
+            package/base-files/files/bin/config_generate
 
-          uci set network.lan.ipaddr='192.168.2.1'
-          uci commit network
+          sed -i 's/1\.openwrt\.pool\.ntp\.org/cn.ntp.org.cn/g' \
+            package/base-files/files/bin/config_generate
 
-          uci set system.@system[0].zonename='Asia/Jakarta'
-          uci set system.@system[0].timezone='WIB-7'
+          sed -i 's/2\.openwrt\.pool\.ntp\.org/cn.pool.ntp.org/g' \
+            package/base-files/files/bin/config_generate
 
-          uci -q delete system.ntp.server
-          uci add_list system.ntp.server='ntp.aliyun.com'
-          uci add_list system.ntp.server='cn.ntp.org.cn'
-          uci add_list system.ntp.server='cn.pool.ntp.org'
-          uci commit system
+          # Remove the known recursive feed links.
+          find package/feeds -type l \( \
+            -name 'dnsdist' -o \
+            -name 'luci-app-weechat' -o \
+            -name 'dnsdist-full' -o \
+            -name 'snort3' -o \
+            -name 'knot-resolver' -o \
+            -name 'openappid' \
+          \) -print -delete
 
-          exit 0
-          EOF
+          echo "===== CHECK SPEEDTEST PACKAGE REGISTRATION ====="
 
-          chmod +x files/etc/uci-defaults/99-build3-settings
+          test -f \
+            package/feeds/speedtest/luci-app-speedtest-onyx/Makefile
 
-          echo "===== CONNTRACK CONFIGURATION ====="
+          grep -q 'config PACKAGE_luci-app-speedtest-onyx' \
+            tmp/.config-package.in || {
+              echo "ERROR: Speedtest Onyx Kconfig symbol is missing."
+              exit 1
+            }
 
-          cat >> files/etc/sysctl.conf <<'EOF'
+          echo "Speedtest Onyx Kconfig symbol found."
 
-          # Build 3 connection tracking
-          net.netfilter.nf_conntrack_max=65535
-          EOF
-
-          echo "Configuration prepared."
-
-      - name: Run defconfig and check Samba4
-        working-directory: immortalwrt
-        run: |
-          echo "===== RUN MAKE DEFCONFIG ====="
+          echo "===== MAKE DEFCONFIG ====="
           make defconfig
 
           echo "===== SAMBA4 CHECK AFTER DEFCONFIG ====="
 
-          if grep -Ei '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
-            echo "ERROR: Samba4 package is still enabled!"
+          if grep -Ei \
+            '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
+            echo "ERROR: Samba4 was enabled by defconfig/dependencies."
             exit 1
           fi
 
           echo "PASS: No Samba4 package enabled."
 
-          echo "===== CHECK CCACHE ====="
+          echo "===== CHECK SPEEDTEST DEPENDENCIES ====="
 
-          grep -q '^CONFIG_CCACHE=y$' .config || {
-            echo "ERROR: CCache is not enabled!"
-            exit 1
-          }
+          for pkg in \
+            luci-base \
+            curl \
+            ca-bundle \
+            jq \
+            tar; do
 
-          echo "CCache enabled."
+            if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
+              echo "ERROR: Speedtest dependency missing: $pkg"
+              grep -E "^CONFIG_PACKAGE_${pkg}" .config || true
+              exit 1
+            fi
 
-          echo "===== CHECK TARGET ====="
+            echo "OK: $pkg"
+          done
 
-          grep -E '^CONFIG_TARGET_mediatek=y$' .config
-          grep -E '^CONFIG_TARGET_mediatek_filogic=y$' .config
-          grep -E '^CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"$' .config
-          grep -E '^CONFIG_LINUX_6_12=y$' .config
-
-          echo "===== CHECK SPEEDTEST KCONFIG ====="
+          echo "===== CHECK SPEEDTEST ONYX ====="
 
           if ! grep -q \
             '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config; then
             echo "ERROR: Speedtest Onyx was not enabled after defconfig."
+
             grep -i speedtest .config || true
-            grep -i speedtest tmp/.config-package.in || true
+
+            grep -A12 -B3 \
+              'config PACKAGE_luci-app-speedtest-onyx' \
+              tmp/.config-package.in || true
+
             exit 1
           fi
 
-          echo "Speedtest Onyx enabled."
+          echo "PASS: Speedtest Onyx enabled."
 
-          echo "===== CHECK NETMONITOR ====="
-
-          grep -q '^CONFIG_PACKAGE_luci-app-netmonitor=y$' .config || {
-            echo "ERROR: Netmonitor is not enabled!"
+          # Netmonitor Kconfig check.
+          if ! grep -q 'config PACKAGE_luci-app-netmonitor' \
+            tmp/.config-package.in; then
+            echo "ERROR: Netmonitor Kconfig symbol missing."
+            cat feeds/luci/applications/luci-app-netmonitor/Makefile
             exit 1
-          }
+          fi
 
-          for package in \
-            netdata \
-            vnstat2 \
-            coreutils \
-            coreutils-stat
-          do
-            if ! grep -q "^CONFIG_PACKAGE_${package}=y$" .config; then
-              echo "ERROR: Missing Netmonitor dependency: $package"
+          # Netmonitor dependencies.
+          for pkg in netdata vnstat2 coreutils coreutils-stat; do
+            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config || {
+              echo "ERROR: Missing Netmonitor dependency: $pkg"
               exit 1
-            fi
+            }
           done
 
-          echo "Netmonitor configuration verified."
+          # Final Samba4 check.
+          if grep -Ei \
+            '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
+            echo "ERROR: Samba4 found in final config."
+            exit 1
+          fi
 
-          echo "===== SET CARBON AS DEFAULT THEME ====="
+          # Default Carbon theme.
+          mkdir -p package/base-files/files/etc/uci-defaults
 
-          cat > files/etc/uci-defaults/99-default-theme <<'EOF'
+          cat > package/base-files/files/etc/uci-defaults/99-carbon-theme <<'EOF'
           #!/bin/sh
-          uci set luci.main.mediaurlbase='/luci-static/carbon'
-          uci commit luci
+          uci -q set luci.main=main
+          uci -q set luci.main.theme='carbon'
+          uci -q set luci.main.mediaurlbase='/luci-static/carbon'
+          uci -q commit luci
           exit 0
           EOF
 
-          chmod +x files/etc/uci-defaults/99-default-theme
+          chmod 755 \
+            package/base-files/files/etc/uci-defaults/99-carbon-theme
 
-      - name: Final configuration validation
-        working-directory: immortalwrt
+      - name: Verify target and packages
         run: |
-          echo "===== FINAL SAMBA4 VALIDATION ====="
+          cd openwrt
 
-          if grep -Ei '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
-            echo "ERROR: Samba4 detected!"
-            exit 1
-          fi
+          echo "===== CHECK TARGET ====="
 
-          echo "Samba4 disabled."
+          grep -q '^CONFIG_TARGET_mediatek=y$' .config
+          grep -q '^CONFIG_TARGET_mediatek_filogic=y$' .config
+          grep -q '^CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"$' .config
+          grep -q '^CONFIG_LINUX_6_12=y$' .config
 
-          echo "===== FINAL PACKAGE VALIDATION ====="
+          grep -E \
+            '^CONFIG_TARGET_mediatek=y$|^CONFIG_TARGET_mediatek_filogic=y$|^CONFIG_TARGET_PROFILE=|^CONFIG_LINUX_6_12=y$' \
+            .config
 
-          for package in \
+          echo "===== CHECK REQUIRED PACKAGES ====="
+
+          for pkg in \
             luci-app-openclash \
             luci-app-tinyfm \
             luci-app-tailscale-community \
             tailscale \
             luci-app-speedtest-onyx \
+            luci-base \
+            curl \
+            ca-bundle \
+            jq \
+            tar \
             luci-app-netmonitor \
+            netdata \
+            vnstat2 \
+            vnstati2 \
+            coreutils \
+            coreutils-stat \
             luci-app-5gmodem \
-            luci-theme-carbon
-          do
-            if ! grep -q "^CONFIG_PACKAGE_${package}=y$" .config; then
-              echo "ERROR: Package not enabled: $package"
+            luci-theme-carbon \
+            luci-proto-qmi \
+            luci-proto-mbim \
+            uqmi \
+            umbim \
+            kmod-usb-acm \
+            kmod-usb-net \
+            kmod-usb-net-cdc-ether \
+            kmod-usb-net-cdc-mbim \
+            kmod-usb-net-qmi-wwan \
+            kmod-usb-net-rndis \
+            kmod-usb-serial \
+            kmod-usb-serial-option \
+            kmod-usb-serial-qualcomm \
+            kmod-usb-wdm; do
+
+            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config || {
+              echo "ERROR: Package not enabled: $pkg"
               exit 1
-            fi
-            echo "OK: $package"
+            }
+
+            echo "OK: $pkg"
           done
 
-          echo "===== BUILD CONFIGURATION SUMMARY ====="
+          # Final Samba4 guard.
+          if grep -Ei \
+            '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
+            echo "ERROR: Samba4 is enabled."
+            exit 1
+          fi
 
-          grep -E '^CONFIG_PACKAGE_(luci-app-openclash|luci-app-tinyfm|luci-app-tailscale-community|tailscale|luci-app-speedtest-onyx|luci-app-netmonitor|luci-app-5gmodem|luci-theme-carbon)=' .config
+          echo "===== SOURCE VERSION ====="
+          git log -1 --format='%H %s'
 
-      - name: Optional SSH debug session
-        if: github.event.inputs.ssh == 'true'
+      - name: Enable SSH debug session
+        if: ${{ github.event.inputs.ssh == 'true' }}
         uses: mxschmitt/action-tmate@v3
-        timeout-minutes: 60
 
       - name: Download package sources
-        working-directory: immortalwrt
         run: |
-          echo "===== DOWNLOAD SOURCES ====="
-          make download -j"$(nproc)"
-          echo "DOWNLOAD COMPLETE"
+          cd openwrt
+          make download -j8
 
       - name: Compile firmware
-        working-directory: immortalwrt
         run: |
-          echo "===== BUILD RESOURCES ====="
-          nproc
-          free -h
-          df -h .
+          cd openwrt
 
-          echo "===== CCACHE BEFORE BUILD ====="
-          ccache -M 5G
-          ccache -s
+          echo "CPU threads: $(nproc)"
 
-          echo "===== START PARALLEL COMPILATION ====="
           make -j"$(nproc)" V=s
 
-          echo "===== CCACHE AFTER BUILD ====="
-          ccache -s
-
-      - name: Verify firmware output
-        working-directory: immortalwrt
+      - name: Verify generated firmware
         run: |
-          echo "===== CHECK FIRMWARE ====="
+          cd openwrt
 
           find bin/targets/mediatek/filogic \
-            -type f \
-            -name '*rax3000m*.itb' \
+            -maxdepth 2 -type f \
+            \( -name '*rax3000m*.itb' -o -name '*sysupgrade*' \) \
             -print
 
           IMAGE="$(find bin/targets/mediatek/filogic \
-            -type f \
-            -name '*rax3000m*.itb' \
-            | head -n 1)"
+            -maxdepth 2 -type f \
+            -name '*rax3000m*.itb' | head -n 1)"
 
           if [ -z "$IMAGE" ]; then
-            echo "ERROR: RAX3000M firmware image not found!"
+            echo "ERROR: RAX3000M ITB image not found."
             exit 1
           fi
 
-          echo "Firmware image found: $IMAGE"
+          ls -lh "$IMAGE"
 
-          mkdir -p "$GITHUB_WORKSPACE/firmware-output"
+          mkdir -p "$GITHUB_WORKSPACE/output"
 
-          cp -a bin/targets/mediatek/filogic/. \
-            "$GITHUB_WORKSPACE/firmware-output/"
+          cp "$IMAGE" "$GITHUB_WORKSPACE/output/"
 
-          echo "===== CHECK MANIFEST ====="
+          cp -a bin/targets/mediatek/filogic \
+            "$GITHUB_WORKSPACE/output/filogic"
 
-          find bin/targets/mediatek/filogic \
-            -type f \
-            \( -name '*manifest*' -o -name 'sha256sums' \) \
-            -print
-
-          echo "===== CHECK SAMBA4 IN MANIFEST ====="
-
-          if find bin/targets/mediatek/filogic \
-            -type f -name '*.manifest' \
+          # Check generated package manifest for Samba4.
+          if find bin/targets/mediatek/filogic -type f \
+            \( -name '*.manifest' -o -name 'packages.txt' \) \
             -exec grep -Ei 'samba4|luci-app-samba' {} \; | grep -q .; then
-            echo "ERROR: Samba4 found in firmware manifest!"
+            echo "ERROR: Samba4 found in generated package manifest."
             exit 1
           fi
 
-          echo "No Samba4 package in firmware manifest."
+      - name: Generate build information
+        run: |
+          cd openwrt
 
-      - name: Upload firmware artifact
+          {
+            echo "Device: CMCC RAX3000M NAND"
+            echo "Distribution: ImmortalWrt"
+            echo "Version: 25.12.4"
+            echo "Kernel: 6.12"
+            echo "LAN IP: 192.168.2.1"
+            echo "Conntrack max: 65535"
+            echo "Theme: Carbon"
+            echo "OpenClash: Yogxx ${OPENCLASH_TAG}"
+            echo "TinyFM: Yogxx"
+            echo "Tailscale: Yogxx Community"
+            echo "Speedtest: Onyx"
+            echo "Netmonitor: ${NETMONITOR_TAG}"
+            echo "5G modem: fildunsky"
+            echo "Samba4: excluded"
+            echo "Nikki: excluded"
+            echo "Bandix: excluded"
+            echo "Source commit: $(git rev-parse HEAD)"
+            echo "Build date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          } > "$GITHUB_WORKSPACE/output/BUILD_INFO.txt"
+
+      - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ImmortalWrt-25.12.4-RAX3000M-Build3
-          path: firmware-output/
+          path: output/*
           if-no-files-found: error
-          retention-days: 14
+          compression-level: 0
 
-      - name: Generate release tag
-        id: release_tag
-        run: |
-          echo "tag=RAX3000M-25.12.4-Build3-$(date +'%Y%m%d-%H%M')" >> "$GITHUB_OUTPUT"
-
-      - name: Publish GitHub Release
+      - name: Create GitHub Release
+        if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.release_tag.outputs.tag }}
-          name: ImmortalWrt 25.12.4 RAX3000M Build 3
+          tag_name: RAX3000M-Build3-${{ github.run_number }}
+          name: ImmortalWrt 25.12.4 Stable - RAX3000M Build 3
           body: |
-            ## ImmortalWrt 25.12.4 Stable - CMCC RAX3000M
+            ## CMCC RAX3000M NAND
+            ImmortalWrt 25.12.4
 
-            ### Features
-            - MTK WiFi support
-            - 5G modem integration
-            - QMI / MBIM support
-            - USB modem drivers
+            - MTK WiFi
+            - Kernel 6.12
+            - 5G modem support
+            - QMI / MBIM / USB serial
             - OpenClash Yogxx v0.47.156
             - TinyFM Yogxx
-            - Tailscale Community Yogxx
+            - Tailscale Community
             - Speedtest Onyx
             - Netmonitor v1.0.1
             - Carbon theme
+            - Samba4 excluded
+            - Nikki and Bandix excluded
 
-            ### Router configuration
-            - LAN IP: 192.168.2.1
-            - Conntrack: 65535
-            - Timezone: Asia/Jakarta
+            Default LAN: 192.168.2.1
+            Conntrack: 65535
 
-            ### Removed
-            - Nikki
-            - Bandix
-            - Samba4
-
-            ### Build optimization
-            - CCache 5 GB
-            - Parallel download
-            - Parallel compilation
-            - Samba4 validation before compilation
-
-          files: firmware-output/*
+          files: |
+            output/*
           draft: false
           prerelease: false
         env:
