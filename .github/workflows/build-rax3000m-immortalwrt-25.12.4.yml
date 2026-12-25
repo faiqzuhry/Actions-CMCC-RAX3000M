@@ -73,35 +73,28 @@ jobs:
 
           echo "Pinned MTK source verified."
 
-      - name: Add modem feed, Yogxx applications and Carbon theme
+      - name: Add modem feed and custom applications
         run: |
           cd openwrt
 
-          # Add 5G modem feed.
+          # Remove the upstream OpenClash feed entry.
+          sed -i '/^[[:space:]]*src-git[[:space:]]\+openclash[[:space:]]/d' \
+            feeds.conf.default
+
+          # Remove any old OpenClash feed checkout.
+          rm -rf feeds/openclash
+          rm -rf package/feeds/openclash
+
+          # Add modem feed.
           echo "src-git modem $MODEM_FEED;master" >> feeds.conf.default
 
+          # Update the remaining feeds.
           ./scripts/feeds update -a
 
           mkdir -p feeds/luci/applications
 
-          # ==========================================
-          # REMOVE BUILT-IN OPENCLASH
-          # ==========================================
-
-          # Remove any previously installed feed symlink.
-          rm -rf package/feeds/luci/luci-app-openclash
-          rm -rf package/feeds/packages/luci-app-openclash
-
-          # Remove bundled LuCI feed copy.
+          # OpenClash Yogxx v0.47.156.
           rm -rf feeds/luci/applications/luci-app-openclash
-
-          # Remove any source-level package copy.
-          rm -rf package/luci-app-openclash
-
-          # ==========================================
-          # INSTALL OPENCLASH YOGXX
-          # ==========================================
-
           git clone --depth 1 --branch "$OPENCLASH_TAG" \
             "$OPENCLASH_REPO" /tmp/openclash
 
@@ -110,12 +103,8 @@ jobs:
           cp -a /tmp/openclash/luci-app-openclash \
             feeds/luci/applications/
 
-          # ==========================================
-          # TINYFM YOGXX
-          # ==========================================
-
+          # TinyFM Yogxx.
           rm -rf feeds/luci/applications/luci-app-tinyfm
-
           git clone --depth 1 "$TINYFM_REPO" /tmp/tinyfm
 
           test -f /tmp/tinyfm/luci-app-tinyfm/Makefile
@@ -123,59 +112,72 @@ jobs:
           cp -a /tmp/tinyfm/luci-app-tinyfm \
             feeds/luci/applications/
 
-          # ==========================================
-          # TAILSCALE COMMUNITY YOGXX
-          # ==========================================
-
+          # Tailscale Community Yogxx.
           rm -rf feeds/luci/applications/luci-app-tailscale-community
-
           git clone --depth 1 "$TAILSCALE_LUCI_REPO" \
             feeds/luci/applications/luci-app-tailscale-community
 
-          # ==========================================
-          # SPEEDTEST ONYX
-          # ==========================================
-
+          # Speedtest Onyx.
           rm -rf feeds/luci/applications/luci-app-speedtest-onyx
-
           git clone --depth 1 "$SPEEDTEST_REPO" \
             feeds/luci/applications/luci-app-speedtest-onyx
 
-          # ==========================================
-          # CARBON LUCI THEME
-          # ==========================================
-
+          # Carbon theme.
           rm -rf package/luci-theme-carbon
-
           git clone --depth 1 "$CARBON_REPO" \
             package/luci-theme-carbon
 
-          # Verify package Makefiles.
+          # Verify all package Makefiles.
           test -f feeds/luci/applications/luci-app-openclash/Makefile
           test -f feeds/luci/applications/luci-app-tinyfm/Makefile
           test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
           test -f feeds/luci/applications/luci-app-speedtest-onyx/Makefile
           test -f package/luci-theme-carbon/Makefile
 
-          # Install feeds.
+          # Install standard feed packages.
           ./scripts/feeds install -a
           ./scripts/feeds install golang
           ./scripts/feeds install luci-app-5gmodem
 
-          # Verify OpenClash feed link points to the Yogxx feed package.
-          test -L package/feeds/luci/luci-app-openclash
+          # Explicitly register custom LuCI packages.
+          # This avoids relying on a feed index generated before
+          # the custom repositories were copied into feeds/luci.
+          mkdir -p package/feeds/luci
 
+          for pkg in \
+            luci-app-openclash \
+            luci-app-tinyfm \
+            luci-app-tailscale-community \
+            luci-app-speedtest-onyx; do
+
+            rm -rf "package/feeds/luci/$pkg"
+
+            ln -s "../../../feeds/luci/applications/$pkg" \
+              "package/feeds/luci/$pkg"
+
+            test -f "package/feeds/luci/$pkg/Makefile"
+
+            echo "Registered custom package: $pkg"
+          done
+
+          # Verify OpenClash resolves to Yogxx source.
           OPENCLASH_TARGET="$(readlink -f \
             package/feeds/luci/luci-app-openclash)"
 
-          echo "OpenClash package source: $OPENCLASH_TARGET"
+          EXPECTED_OPENCLASH="$(readlink -f \
+            feeds/luci/applications/luci-app-openclash)"
 
-          test "$OPENCLASH_TARGET" = \
-            "$(readlink -f feeds/luci/applications/luci-app-openclash)"
+          echo "OpenClash source: $OPENCLASH_TARGET"
 
-          echo "OpenClash Yogxx package verified."
+          test "$OPENCLASH_TARGET" = "$EXPECTED_OPENCLASH"
 
-      - name: Load RAX3000M configuration and fix Kconfig dependencies
+          # Confirm upstream OpenClash feed is absent.
+          test ! -d feeds/openclash
+          test ! -e package/feeds/openclash/luci-app-openclash
+
+          echo "Yogxx OpenClash registration verified."
+
+      - name: Load RAX3000M configuration and fix Kconfig
         run: |
           cd openwrt
 
@@ -183,10 +185,10 @@ jobs:
           cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
 
           # Remove Bandix Plus only.
-          # Nikki is not part of this workflow.
+          # No Nikki cleanup is needed.
           sed -i '/^CONFIG_PACKAGE_.*bandix/d' .config
 
-          # Requested applications, Carbon and modem support.
+          # Requested applications and modem support.
           cat >> .config <<'EOF'
           CONFIG_PACKAGE_luci-app-openclash=y
           CONFIG_PACKAGE_luci-app-tinyfm=y
@@ -208,11 +210,11 @@ jobs:
           CONFIG_PACKAGE_kmod-usb-wdm=y
           EOF
 
-          # LAN IP: 192.168.2.1
+          # LAN IP: 192.168.2.1.
           sed -i 's/192\.168\.1\.1/192.168.2.1/g' \
             package/base-files/files/bin/config_generate
 
-          # Conntrack max: 65535
+          # Conntrack max: 65535.
           grep -q 'net.netfilter.nf_conntrack_max=65535' \
             package/base-files/files/etc/sysctl.conf || \
             echo 'net.netfilter.nf_conntrack_max=65535' \
@@ -226,11 +228,8 @@ jobs:
           sed -i 's/2\.openwrt\.pool\.ntp\.org/cn.pool.ntp.org/g' \
             package/base-files/files/bin/config_generate
 
-          # ==========================================
-          # FIX RECURSIVE KCONFIG DEPENDENCIES
-          # ==========================================
-
-          echo "Removing problematic feed package links..."
+          # Remove packages with recursive Kconfig dependencies.
+          echo "Removing problematic package links..."
 
           find package/feeds -type l \( \
             -name 'dnsdist' -o \
@@ -241,7 +240,7 @@ jobs:
             -name 'openappid' \
           \) -print -delete
 
-          # Confirm problematic links are gone.
+          # Verify problematic links are gone.
           if find package/feeds -type l \( \
             -name 'dnsdist' -o \
             -name 'luci-app-weechat' -o \
@@ -250,31 +249,44 @@ jobs:
             -name 'knot-resolver' -o \
             -name 'openappid' \
           \) | grep -q .; then
-            echo "ERROR: Recursive Kconfig package links still exist."
+            echo "ERROR: Recursive Kconfig package links remain."
             exit 1
           fi
 
-          # First defconfig pass.
+          # Verify custom package links before configuration.
+          for pkg in \
+            luci-app-openclash \
+            luci-app-tinyfm \
+            luci-app-tailscale-community \
+            luci-app-speedtest-onyx; do
+
+            test -f "package/feeds/luci/$pkg/Makefile" || {
+              echo "ERROR: Custom package not registered: $pkg"
+              exit 1
+            }
+          done
+
+          # Generate package configuration.
           make defconfig
 
-          # Ensure Speedtest Onyx package symbol exists.
+          # Confirm Speedtest Onyx is now visible to Kconfig.
           if ! grep -q 'config PACKAGE_luci-app-speedtest-onyx' \
             tmp/.config-package.in; then
-            echo "ERROR: Speedtest Onyx package symbol is missing."
+            echo "ERROR: Speedtest Onyx is still missing from Kconfig."
+            echo "===== SPEEDTEST MAKEFILE ====="
+            sed -n '1,160p' \
+              feeds/luci/applications/luci-app-speedtest-onyx/Makefile
             exit 1
           fi
 
-          # Re-enable Speedtest if defconfig dropped it.
+          # Ensure Speedtest is enabled.
           grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config || \
             echo 'CONFIG_PACKAGE_luci-app-speedtest-onyx=y' >> .config
 
-          # Normalize configuration again.
+          # Normalize final configuration.
           make defconfig
 
-          # ==========================================
-          # CARBON DEFAULT THEME
-          # ==========================================
-
+          # Set Carbon as default LuCI theme.
           mkdir -p package/base-files/files/etc/uci-defaults
 
           cat > package/base-files/files/etc/uci-defaults/99-carbon-theme <<'EOF'
@@ -289,10 +301,7 @@ jobs:
           chmod 755 \
             package/base-files/files/etc/uci-defaults/99-carbon-theme
 
-          # ==========================================
-          # TARGET CHECK
-          # ==========================================
-
+          # Verify target.
           echo "===== TARGET CHECK ====="
 
           grep -E '^(CONFIG_TARGET_mediatek=y|CONFIG_TARGET_mediatek_filogic=y|CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"|CONFIG_LINUX_6_12=y)$' .config
@@ -302,10 +311,7 @@ jobs:
           grep -q '^CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"$' .config
           grep -q '^CONFIG_LINUX_6_12=y$' .config
 
-          # ==========================================
-          # REQUIRED PACKAGE CHECK
-          # ==========================================
-
+          # Verify required packages.
           echo "===== REQUIRED PACKAGE CHECK ====="
 
           for pkg in \
