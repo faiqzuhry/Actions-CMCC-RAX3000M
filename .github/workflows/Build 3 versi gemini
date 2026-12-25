@@ -1,4 +1,4 @@
-name: Build 2 RAX3000M ImmortalWrt 25.12 (Kernel 6.12)
+name: Build 3 RAX3000M ImmortalWrt 25.12.4 (Kernel 6.12)
 
 on:
   workflow_dispatch:
