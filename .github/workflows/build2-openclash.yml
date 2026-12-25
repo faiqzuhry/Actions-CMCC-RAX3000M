@@ -81,8 +81,6 @@ jobs:
 
           test -f /tmp/yogxx-tailscale-community/Makefile
 
-          # Makefile Tailscale menggunakan ../../luci.mk.
-          # Karena itu paket harus berada di dalam feeds/luci/applications.
           rm -rf feeds/luci/applications/luci-app-tailscale-community
 
           cp -a /tmp/yogxx-tailscale-community \
@@ -90,10 +88,22 @@ jobs:
 
           test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
 
-          # Pastikan link feed mengarah ke paket Yogxx.
           rm -rf package/feeds/luci/luci-app-tailscale-community
           ln -s ../../../feeds/luci/applications/luci-app-tailscale-community \
             package/feeds/luci/luci-app-tailscale-community
+
+          echo "===== SPEEDTEST ONYX ====="
+          git clone --depth 1 \
+            https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
+            /tmp/luci-app-speedtest-onyx
+
+          test -f /tmp/luci-app-speedtest-onyx/Makefile
+
+          rm -rf package/luci-app-speedtest-onyx
+          cp -a /tmp/luci-app-speedtest-onyx \
+            package/luci-app-speedtest-onyx
+
+          test -f package/luci-app-speedtest-onyx/Makefile
 
           echo "===== LOAD BUILD 1 CONFIG ====="
 
@@ -140,6 +150,9 @@ jobs:
           CONFIG_PACKAGE_luci-app-tailscale-community=y
           CONFIG_PACKAGE_tailscale=y
 
+          # Speedtest Onyx
+          CONFIG_PACKAGE_luci-app-speedtest-onyx=y
+
           # USB modem drivers
           CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
           CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y
@@ -168,6 +181,7 @@ jobs:
             luci-app-tinyfm \
             luci-app-tailscale-community \
             tailscale \
+            luci-app-speedtest-onyx \
             kmod-usb-net-qmi-wwan \
             kmod-usb-net-cdc-mbim \
             kmod-usb-serial \
@@ -222,7 +236,7 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CMCC-RAX3000M-Build2-OpenClash-5G
+          name: CMCC-RAX3000M-Build2-OpenClash-5G-Speedtest
           path: |
             openwrt/bin/targets/mediatek/filogic/*cmcc_rax3000m*
           if-no-files-found: error
