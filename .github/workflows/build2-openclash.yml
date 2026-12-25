@@ -92,18 +92,30 @@ jobs:
           ln -s ../../../feeds/luci/applications/luci-app-tailscale-community \
             package/feeds/luci/luci-app-tailscale-community
 
+
           echo "===== SPEEDTEST ONYX ====="
+
           git clone --depth 1 \
             https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
             /tmp/luci-app-speedtest-onyx
 
           test -f /tmp/luci-app-speedtest-onyx/Makefile
 
-          rm -rf package/luci-app-speedtest-onyx
-          cp -a /tmp/luci-app-speedtest-onyx \
-            package/luci-app-speedtest-onyx
+          # Register Onyx as a LuCI feed application
+          rm -rf feeds/luci/applications/luci-app-speedtest-onyx
 
-          test -f package/luci-app-speedtest-onyx/Makefile
+          cp -a /tmp/luci-app-speedtest-onyx \
+            feeds/luci/applications/luci-app-speedtest-onyx
+
+          # Register package through the LuCI feed
+          rm -rf package/feeds/luci/luci-app-speedtest-onyx
+
+          ln -s ../../../feeds/luci/applications/luci-app-speedtest-onyx \
+            package/feeds/luci/luci-app-speedtest-onyx
+
+          test -f package/feeds/luci/luci-app-speedtest-onyx/Makefile
+
+          echo "Speedtest Onyx registered successfully"
 
           echo "===== LOAD BUILD 1 CONFIG ====="
 
