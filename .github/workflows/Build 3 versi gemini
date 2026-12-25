@@ -349,12 +349,12 @@ jobs:
 
           echo "===== TARGET CHECK ====="
           grep -E \
-            '^(CONFIG_TARGET_mediatek=y|CONFIG_TARGET_mediatek_filogic=y|CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m(e)?"|CONFIG_LINUX_6_12=y)$' \
+            '^(CONFIG_TARGET_mediatek=y|CONFIG_TARGET_mediatek_filogic=y|CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"|CONFIG_LINUX_6_12=y)$' \
             .config || true
 
           grep -q '^CONFIG_TARGET_mediatek=y$' .config
           grep -q '^CONFIG_TARGET_mediatek_filogic=y$' .config
-          grep -qE '^CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m(e)?"$' .config
+          grep -q '^CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"$' .config
           grep -q '^CONFIG_LINUX_6_12=y$' .config
 
           echo "===== REQUIRED PACKAGE CHECK ====="
@@ -416,15 +416,15 @@ jobs:
 
           echo "===== IMAGE FILES ====="
           find "$TARGET_DIR" -maxdepth 2 -type f \
-            \( -iname '*rax3000m*.itb' -o -iname '*rax3000me*.itb' -o -iname '*sysupgrade*' \) \
+            \( -iname '*rax3000m*.itb' -o -iname '*sysupgrade*' \) \
             -print
 
           IMAGE="$(find "$TARGET_DIR" -maxdepth 2 -type f \
-            \( -iname '*rax3000me*.itb' -o -iname '*rax3000m*.itb' \) \
+            -iname '*rax3000m*.itb' \
             | head -n 1)"
 
           if [ -z "$IMAGE" ]; then
-            echo "ERROR: RAX3000M/Me ITB image not found."
+            echo "ERROR: RAX3000M ITB image not found."
             ls -la "$TARGET_DIR" || true
             exit 1
           fi
@@ -441,7 +441,7 @@ jobs:
           cd openwrt
 
           {
-            echo "Device: CMCC RAX3000Me NAND"
+            echo "Device: CMCC RAX3000M NAND"
             echo "Distribution: ImmortalWrt"
             echo "Branch: 25.12 (verify upstream tag before flashing)"
             echo "Kernel: 6.12"
@@ -462,7 +462,7 @@ jobs:
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ImmortalWrt-25.12-RAX3000Me-Build2
+          name: ImmortalWrt-25.12-RAX3000M-Build2
           path: output/*
           if-no-files-found: error
           compression-level: 0
@@ -471,10 +471,10 @@ jobs:
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: RAX3000Me-Build2-${{ github.run_number }}
-          name: ImmortalWrt 25.12 - RAX3000Me Build 2
+          tag_name: RAX3000M-Build2-${{ github.run_number }}
+          name: ImmortalWrt 25.12 - RAX3000M Build 2
           body: |
-            ## CMCC RAX3000Me NAND
+            ## CMCC RAX3000M NAND
 
             ImmortalWrt 25.12 (Kernel 6.12) — commit `${{ env.SOURCE_COMMIT }}`
 
