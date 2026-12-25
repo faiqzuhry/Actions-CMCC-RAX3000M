@@ -49,11 +49,9 @@ jobs:
         run: |
           cd openwrt
 
-          # Remove Speedtest Onyx feed completely
           sed -i '/src-git onyx /d' feeds.conf.default
           sed -i '/src-link onyx /d' feeds.conf.default
 
-          # Add 5G modem feed
           grep -q 'src-git modem ' feeds.conf.default || \
             echo 'src-git modem https://github.com/fildunsky/luci-app-5gmodem.git' >> feeds.conf.default
 
@@ -100,31 +98,110 @@ jobs:
           cp -a /tmp/yogxx-tailscale-community \
             feeds/luci/applications/luci-app-tailscale-community
 
-          test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
-
           rm -rf package/feeds/luci/luci-app-tailscale-community
 
           ln -s ../../../feeds/luci/applications/luci-app-tailscale-community \
             package/feeds/luci/luci-app-tailscale-community
 
-          echo "===== SPEEDTEST ONYX LOCAL PACKAGE ====="
+          echo "===== SPEEDTEST ONYX ====="
 
           git clone --depth 1 \
             https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
             /tmp/luci-app-speedtest-onyx
 
-          test -f /tmp/luci-app-speedtest-onyx/Makefile
           test -d /tmp/luci-app-speedtest-onyx/root
           test -d /tmp/luci-app-speedtest-onyx/htdocs
 
           rm -rf package/luci-app-speedtest-onyx
+          mkdir -p package/luci-app-speedtest-onyx
 
-          cp -a /tmp/luci-app-speedtest-onyx \
-            package/luci-app-speedtest-onyx
+          cp -a /tmp/luci-app-speedtest-onyx/root \
+            package/luci-app-speedtest-onyx/
+
+          cp -a /tmp/luci-app-speedtest-onyx/htdocs \
+            package/luci-app-speedtest-onyx/
+
+          # Use a standard OpenWrt package Makefile.
+          # This avoids LuCI feed detection problems.
+
+          cat > package/luci-app-speedtest-onyx/Makefile <<'EOF'
+          include $(TOPDIR)/rules.mk
+
+          PKG_NAME:=luci-app-speedtest-onyx
+          PKG_VERSION:=1.6
+          PKG_RELEASE:=2
+          PKG_LICENSE:=Apache-2.0
+          PKG_MAINTAINER:=Manish Matwa Choudhary
+
+          include $(INCLUDE_DIR)/package.mk
+
+          define Package/luci-app-speedtest-onyx
+            SECTION:=luci
+            CATEGORY:=LuCI
+            SUBMENU:=3. Applications
+            TITLE:=Speedtest.net Onyx Dashboard
+            DEPENDS:=+luci-base +curl +ca-bundle +jq +tar
+            PKGARCH:=all
+          endef
+
+          define Package/luci-app-speedtest-onyx/description
+            Speedtest.net Onyx Dashboard for OpenWrt.
+          endef
+
+          define Package/luci-app-speedtest-onyx/conffiles
+          /etc/config/speedtest
+          endef
+
+          define Build/Configure
+          endef
+
+          define Build/Compile
+          endef
+
+          define Package/luci-app-speedtest-onyx/install
+            $(INSTALL_DIR) $(1)
+            cp -a ./root/. $(1)/
+
+            $(INSTALL_DIR) $(1)/www
+            cp -a ./htdocs/. $(1)/www/
+
+            chmod 0755 $(1)/usr/libexec/* 2>/dev/null || true
+            chmod 0755 $(1)/etc/init.d/* 2>/dev/null || true
+          endef
+
+          define Package/luci-app-speedtest-onyx/postinst
+          #!/bin/sh
+          [ -n "$${IPKG_INSTROOT}" ] || {
+            chmod 0755 /etc/init.d/speedtest 2>/dev/null || true
+            chmod 0755 /usr/libexec/speedtest* 2>/dev/null || true
+            rm -rf /tmp/luci-indexcache /tmp/luci-modulecache
+            /etc/init.d/rpcd reload 2>/dev/null
+            if [ -f /etc/init.d/speedtest ]; then
+              /etc/init.d/speedtest enable 2>/dev/null
+              /etc/init.d/speedtest start 2>/dev/null
+            fi
+          }
+          exit 0
+          endef
+
+          define Package/luci-app-speedtest-onyx/prerm
+          #!/bin/sh
+          [ -n "$${IPKG_INSTROOT}" ] || {
+            if [ -f /etc/init.d/speedtest ]; then
+              /etc/init.d/speedtest stop 2>/dev/null
+              /etc/init.d/speedtest disable 2>/dev/null
+            fi
+          }
+          exit 0
+          endef
+
+          $(eval $(call BuildPackage,luci-app-speedtest-onyx))
+          EOF
 
           test -f package/luci-app-speedtest-onyx/Makefile
+          test -f package/luci-app-speedtest-onyx/root/etc/config/speedtest
 
-          echo "SPEEDTEST ONYX LOCAL PACKAGE READY"
+          echo "SPEEDTEST ONYX PACKAGE CREATED"
 
           echo "===== LOAD BUILD 1 CONFIG ====="
 
@@ -171,7 +248,7 @@ jobs:
           CONFIG_PACKAGE_luci-app-tailscale-community=y
           CONFIG_PACKAGE_tailscale=y
 
-          # Speedtest Onyx local package
+          # Speedtest Onyx
           CONFIG_PACKAGE_luci-app-speedtest-onyx=y
 
           # USB modem drivers
