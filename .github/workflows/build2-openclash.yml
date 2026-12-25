@@ -45,61 +45,57 @@ jobs:
           cd openwrt
           git log -1 --oneline
 
-      - name: Prepare modem and Speedtest feeds
+      # =====================================================
+      # MODEM FEED
+      # =====================================================
+
+      - name: Prepare 5G modem feed
         run: |
           cd openwrt
 
-          echo "===== CLONE SPEEDTEST ONYX ====="
-
-          git clone --depth 1 \
-            https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
-            /tmp/luci-app-speedtest-onyx
-
-          test -f /tmp/luci-app-speedtest-onyx/Makefile
-          test -f /tmp/luci-app-speedtest-onyx/root/etc/config/speedtest
-
-          echo "===== REGISTER LOCAL ONYX FEED ====="
+          echo "===== CLEAN OLD FEED ENTRIES ====="
 
           sed -i '/src-git onyx /d' feeds.conf.default
           sed -i '/src-link onyx /d' feeds.conf.default
-
-          echo 'src-link onyx /tmp/luci-app-speedtest-onyx' >> feeds.conf.default
-
-          echo "===== REGISTER MODEM FEED ====="
-
           sed -i '/src-git modem /d' feeds.conf.default
+          sed -i '/src-link modem /d' feeds.conf.default
+
+          echo "===== ADD 5G MODEM FEED ====="
 
           echo 'src-git modem https://github.com/fildunsky/luci-app-5gmodem.git' >> feeds.conf.default
 
-          echo "===== UPDATE ALL FEEDS ====="
+          echo "===== UPDATE FEEDS ====="
 
           ./scripts/feeds update -a
 
-          echo "===== INSTALL STANDARD PACKAGES ====="
+          echo "===== INSTALL FEED PACKAGES ====="
 
           ./scripts/feeds install -a
           ./scripts/feeds install golang
 
-          echo "===== INSTALL SPEEDTEST FROM ONYX FEED ====="
+          echo "===== VERIFY MODEM PACKAGE ====="
 
-          ./scripts/feeds install -p onyx luci-app-speedtest-onyx
+          test -f package/feeds/modem/luci-app-5gmodem/Makefile
 
-          echo "===== VERIFY ONYX REGISTRATION ====="
+          echo "MODEM FEED READY"
 
-          test -f feeds/onyx/Makefile
-          test -f feeds/onyx/luci-app-speedtest-onyx/Makefile
-          test -L package/feeds/onyx/luci-app-speedtest-onyx
-
-          echo "SPEEDTEST ONYX FEED REGISTERED SUCCESSFULLY"
+      # =====================================================
+      # ADD CUSTOM PACKAGES
+      # =====================================================
 
       - name: Add Build 2 packages and configure
         run: |
           cd openwrt
 
+          # -------------------------------------------------
+          # OPENCLASH YOGXX
+          # -------------------------------------------------
+
           echo "===== OPENCLASH YOGXX ====="
 
           git clone --depth 1 --branch v0.47.156 \
-            https://github.com/Yogxx/OpenClash.git /tmp/yogxx-openclash
+            https://github.com/Yogxx/OpenClash.git \
+            /tmp/yogxx-openclash
 
           test -f /tmp/yogxx-openclash/luci-app-openclash/Makefile
 
@@ -107,6 +103,12 @@ jobs:
 
           cp -a /tmp/yogxx-openclash/luci-app-openclash \
             package/luci-app-openclash
+
+          test -f package/luci-app-openclash/Makefile
+
+          # -------------------------------------------------
+          # TINYFM YOGXX
+          # -------------------------------------------------
 
           echo "===== TINYFM YOGXX ====="
 
@@ -120,6 +122,12 @@ jobs:
 
           cp -a /tmp/tinyfm-snapshot/luci-app-tinyfm \
             package/luci-app-tinyfm
+
+          test -f package/luci-app-tinyfm/Makefile
+
+          # -------------------------------------------------
+          # TAILSCALE COMMUNITY YOGXX
+          # -------------------------------------------------
 
           echo "===== TAILSCALE COMMUNITY YOGXX ====="
 
@@ -141,26 +149,58 @@ jobs:
 
           test -f package/feeds/luci/luci-app-tailscale-community/Makefile
 
-          echo "===== VERIFY SPEEDTEST ONYX ====="
+          # -------------------------------------------------
+          # SPEEDTEST ONYX
+          # -------------------------------------------------
 
-          test -f package/feeds/onyx/luci-app-speedtest-onyx/Makefile
+          echo "===== SPEEDTEST ONYX LOCAL PACKAGE ====="
+
+          git clone --depth 1 \
+            https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
+            /tmp/luci-app-speedtest-onyx
+
+          test -f /tmp/luci-app-speedtest-onyx/Makefile
+          test -d /tmp/luci-app-speedtest-onyx/root
+          test -d /tmp/luci-app-speedtest-onyx/htdocs
+
+          rm -rf package/luci-app-speedtest-onyx
+
+          cp -a /tmp/luci-app-speedtest-onyx \
+            package/luci-app-speedtest-onyx
+
+          test -f package/luci-app-speedtest-onyx/Makefile
+          test -f package/luci-app-speedtest-onyx/root/etc/config/speedtest
+
+          echo "SPEEDTEST ONYX LOCAL PACKAGE READY"
+
+          # -------------------------------------------------
+          # LOAD BUILD 1 CONFIG
+          # -------------------------------------------------
 
           echo "===== LOAD BUILD 1 CONFIG ====="
 
           CONFIG_SOURCE="$GITHUB_WORKSPACE/rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config"
 
-          test -s "$CONFIG_SOURCE" || {
+          if [ ! -s "$CONFIG_SOURCE" ]; then
             echo "ERROR: Build 1 config not found"
             find "$GITHUB_WORKSPACE/rax3000m" \
               -maxdepth 4 -type f -name '*.config' -print 2>/dev/null || true
             exit 1
-          }
+          fi
 
           cp "$CONFIG_SOURCE" .config
+
+          # -------------------------------------------------
+          # REMOVE NIKKI AND BANDIX
+          # -------------------------------------------------
 
           echo "===== REMOVE NIKKI AND BANDIX ====="
 
           sed -i '/nikki/Id; /bandix/Id' .config
+
+          # -------------------------------------------------
+          # ROUTER CUSTOMIZATION
+          # -------------------------------------------------
 
           echo "===== ROUTER CUSTOMIZATION ====="
 
@@ -178,6 +218,10 @@ jobs:
 
           sed -i 's/2.openwrt.pool.ntp.org/cn.pool.ntp.org/g' \
             package/base-files/files/bin/config_generate
+
+          # -------------------------------------------------
+          # ENABLE BUILD 2 PACKAGES
+          # -------------------------------------------------
 
           echo "===== ENABLE BUILD 2 PACKAGES ====="
 
@@ -215,9 +259,17 @@ jobs:
 
           EOF
 
+          # -------------------------------------------------
+          # DEFCONFIG
+          # -------------------------------------------------
+
           echo "===== RUN DEFCONFIG ====="
 
           make defconfig
+
+          # -------------------------------------------------
+          # VERIFY TARGET
+          # -------------------------------------------------
 
           echo "===== VERIFY TARGET ====="
 
@@ -225,6 +277,10 @@ jobs:
             echo "ERROR: RAX3000M target missing"
             exit 1
           }
+
+          # -------------------------------------------------
+          # VERIFY REQUIRED PACKAGES
+          # -------------------------------------------------
 
           echo "===== VERIFY REQUIRED PACKAGES ====="
 
@@ -254,6 +310,22 @@ jobs:
             echo "OK: $pkg"
           done
 
+          # -------------------------------------------------
+          # VERIFY PACKAGE FILES
+          # -------------------------------------------------
+
+          echo "===== VERIFY PACKAGE FILES ====="
+
+          test -f package/feeds/modem/luci-app-5gmodem/Makefile
+          test -f package/luci-app-openclash/Makefile
+          test -f package/luci-app-tinyfm/Makefile
+          test -f package/feeds/luci/luci-app-tailscale-community/Makefile
+          test -f package/luci-app-speedtest-onyx/Makefile
+
+          # -------------------------------------------------
+          # VERIFY REMOVAL
+          # -------------------------------------------------
+
           echo "===== VERIFY NIKKI AND BANDIX REMOVAL ====="
 
           if grep -Ei '^(CONFIG_PACKAGE_.*(nikki|bandix).*=y)$' .config; then
@@ -261,14 +333,11 @@ jobs:
             exit 1
           fi
 
-          echo "===== FINAL PACKAGE VERIFICATION ====="
+          echo "===== BUILD 2 CONFIGURATION VERIFIED ====="
 
-          test -f package/feeds/onyx/luci-app-speedtest-onyx/Makefile
-          test -f package/luci-app-openclash/Makefile
-          test -f package/luci-app-tinyfm/Makefile
-          test -f package/feeds/luci/luci-app-tailscale-community/Makefile
-
-          echo "BUILD 2 CONFIGURATION VERIFIED"
+      # =====================================================
+      # DOWNLOAD
+      # =====================================================
 
       - name: Download package sources
         run: |
@@ -277,6 +346,10 @@ jobs:
           make download -j8
 
           find dl -size -1024c -delete
+
+      # =====================================================
+      # COMPILE
+      # =====================================================
 
       - name: Compile firmware
         run: |
@@ -289,13 +362,17 @@ jobs:
           IMAGE="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
             -name '*cmcc_rax3000m*squashfs-sysupgrade.itb' -print -quit)"
 
-          test -n "$IMAGE" || {
+          if [ -z "$IMAGE" ]; then
             echo "ERROR: RAX3000M sysupgrade image not generated"
             ls -lah bin/targets/mediatek/filogic
             exit 1
-          }
+          fi
 
           echo "SUCCESS: $IMAGE"
+
+      # =====================================================
+      # UPLOAD
+      # =====================================================
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
