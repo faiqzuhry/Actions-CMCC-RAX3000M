@@ -21,6 +21,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-22.04
+
     steps:
       - name: Checkout build scripts
         uses: actions/checkout@v4
@@ -46,7 +47,9 @@ jobs:
       - name: Add modem feed and update feeds
         run: |
           cd openwrt
+
           echo 'src-git modem https://github.com/fildunsky/luci-app-5gmodem.git' >> feeds.conf.default
+
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           ./scripts/feeds install golang
@@ -55,75 +58,143 @@ jobs:
         run: |
           cd openwrt
 
-          # OpenClash from the requested Yogxx release tag.
+          echo "===== OPENCLASH YOGXX ====="
           git clone --depth 1 --branch v0.47.156 \
             https://github.com/Yogxx/OpenClash.git /tmp/yogxx-openclash
+
           test -f /tmp/yogxx-openclash/luci-app-openclash/Makefile
+          rm -rf package/luci-app-openclash
           cp -a /tmp/yogxx-openclash/luci-app-openclash package/luci-app-openclash
 
-          # TinyFM repository contains the package in luci-app-tinyfm/.
-          git clone --depth 1 https://github.com/Yogxx/tinyfm-snapshot.git /tmp/tinyfm-snapshot
+          echo "===== TINYFM YOGXX ====="
+          git clone --depth 1 \
+            https://github.com/Yogxx/tinyfm-snapshot.git /tmp/tinyfm-snapshot
+
           test -f /tmp/tinyfm-snapshot/luci-app-tinyfm/Makefile
+          rm -rf package/luci-app-tinyfm
           cp -a /tmp/tinyfm-snapshot/luci-app-tinyfm package/luci-app-tinyfm
 
-          # Tailscale Community LuCI package. The official LuCI feed already
-          # contains a package with this name, so keep Yogxx's copy as a local
-          # package override instead of cloning into the non-empty feed folder.
-          git clone --depth 1 https://github.com/Yogxx/luci-app-tailscale-community.git /tmp/yogxx-tailscale-community
-          # This repository is itself the LuCI package; its Makefile is at the repo root.
-          test -f /tmp/yogxx-tailscale-community/Makefile
-          # Remove the feed-installed link/package so the Yogxx community package takes precedence.
-          rm -rf package/feeds/luci/luci-app-tailscale-community
-          cp -a /tmp/yogxx-tailscale-community package/luci-app-tailscale-community
-          test -f package/luci-app-tailscale-community/Makefile
+          echo "===== TAILSCALE COMMUNITY YOGXX ====="
+          git clone --depth 1 \
+            https://github.com/Yogxx/luci-app-tailscale-community.git \
+            /tmp/yogxx-tailscale-community
 
-          # Load the Build 1 config from the checked-out workflow repository.
-          # The config is NOT inside the freshly cloned OpenWrt source tree.
+          test -f /tmp/yogxx-tailscale-community/Makefile
+
+          # Makefile Tailscale menggunakan ../../luci.mk.
+          # Karena itu paket harus berada di dalam feeds/luci/applications.
+          rm -rf feeds/luci/applications/luci-app-tailscale-community
+
+          cp -a /tmp/yogxx-tailscale-community \
+            feeds/luci/applications/luci-app-tailscale-community
+
+          test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
+
+          # Pastikan link feed mengarah ke paket Yogxx.
+          rm -rf package/feeds/luci/luci-app-tailscale-community
+          ln -s ../../../feeds/luci/applications/luci-app-tailscale-community \
+            package/feeds/luci/luci-app-tailscale-community
+
+          echo "===== LOAD BUILD 1 CONFIG ====="
+
           CONFIG_SOURCE="$GITHUB_WORKSPACE/rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config"
+
           test -s "$CONFIG_SOURCE" || {
-            echo "Build 1 config not found in workflow repository: $CONFIG_SOURCE"
-            echo "Available router configs:"
-            find "$GITHUB_WORKSPACE/rax3000m" -maxdepth 3 -type f -name '*.config' -print 2>/dev/null || true
+            echo "ERROR: Build 1 config not found: $CONFIG_SOURCE"
+            find "$GITHUB_WORKSPACE/rax3000m" -maxdepth 4 -type f -name '*.config' -print 2>/dev/null || true
             exit 1
           }
+
           cp "$CONFIG_SOURCE" .config
-          test -s .config
 
-          # Keep the base router configuration used by Build 1, but do not include Nikki.
-          sed -i '/^CONFIG_PACKAGE_luci-app-nikki=y$/d; /^CONFIG_PACKAGE_nikki=y$/d' .config
-          sed -i '/^CONFIG_DEFAULT_luci-app-nikki=y$/d; /^CONFIG_DEFAULT_nikki=y$/d' .config
+          # Remove Nikki and Bandix Plus completely.
+          sed -i '/nikki/Id; /bandix/Id' .config
 
-          # Existing Build 1 customization, excluding Nikki-specific backup settings.
-          sed -i 's/192.168.1.1/192.168.2.1/g' package/base-files/files/bin/config_generate
-          sed -i '/customized in this file/a net.netfilter.nf_conntrack_max=65535' package/base-files/files/etc/sysctl.conf
-          sed -i "s/0.openwrt.pool.ntp.org/ntp.aliyun.com/g" package/base-files/files/bin/config_generate
-          sed -i "s/1.openwrt.pool.ntp.org/cn.ntp.org.cn/g" package/base-files/files/bin/config_generate
-          sed -i "s/2.openwrt.pool.ntp.org/cn.pool.ntp.org/g" package/base-files/files/bin/config_generate
+          # Router customization.
+          sed -i 's/192.168.1.1/192.168.2.1/g' \
+            package/base-files/files/bin/config_generate
+
+          sed -i '/customized in this file/a net.netfilter.nf_conntrack_max=65535' \
+            package/base-files/files/etc/sysctl.conf
+
+          sed -i 's/0.openwrt.pool.ntp.org/ntp.aliyun.com/g' \
+            package/base-files/files/bin/config_generate
+
+          sed -i 's/1.openwrt.pool.ntp.org/cn.ntp.org.cn/g' \
+            package/base-files/files/bin/config_generate
+
+          sed -i 's/2.openwrt.pool.ntp.org/cn.pool.ntp.org/g' \
+            package/base-files/files/bin/config_generate
+
+          echo "===== ENABLE BUILD 2 PACKAGES ====="
 
           cat >> .config <<'EOF'
-          # Build 2 additions
+
+          # OpenClash Yogxx
           CONFIG_PACKAGE_luci-app-openclash=y
+
+          # TinyFM Yogxx
           CONFIG_PACKAGE_luci-app-tinyfm=y
+
+          # Tailscale Community Yogxx
           CONFIG_PACKAGE_luci-app-tailscale-community=y
           CONFIG_PACKAGE_tailscale=y
+
+          # USB modem drivers
+          CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y
+          CONFIG_PACKAGE_kmod-usb-serial=y
+          CONFIG_PACKAGE_kmod-usb-serial-option=y
+          CONFIG_PACKAGE_kmod-usb-serial-qualcomm=y
+          CONFIG_PACKAGE_kmod-usb-serial-wwan=y
+
+          # Modem protocols and utilities
+          CONFIG_PACKAGE_luci-proto-qmi=y
+          CONFIG_PACKAGE_luci-proto-mbim=y
+          CONFIG_PACKAGE_uqmi=y
+          CONFIG_PACKAGE_umbim=y
+          CONFIG_PACKAGE_luci-app-5gmodem=y
+
           EOF
 
+          echo "===== RUN DEFCONFIG ====="
           make defconfig
 
-          # Fail early if the required device or packages were dropped by Kconfig.
-          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y$' .config
-          for pkg in luci-app-5gmodem kmod-mt_wifi luci-app-mtwifi-cfg \
-                     luci-app-openclash luci-app-tinyfm \
-                     luci-app-tailscale-community tailscale; do
-            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config || {
-              echo "Required package missing after defconfig: ${pkg}"
+          echo "===== VERIFY REQUIRED PACKAGES ====="
+
+          for pkg in \
+            luci-app-5gmodem \
+            luci-app-openclash \
+            luci-app-tinyfm \
+            luci-app-tailscale-community \
+            tailscale \
+            kmod-usb-net-qmi-wwan \
+            kmod-usb-net-cdc-mbim \
+            kmod-usb-serial \
+            kmod-usb-serial-option \
+            kmod-usb-serial-qualcomm \
+            kmod-usb-serial-wwan \
+            luci-proto-qmi \
+            luci-proto-mbim \
+            uqmi \
+            umbim; do
+
+            if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
+              echo "ERROR: Required package missing: $pkg"
               exit 1
-            }
+            fi
+
+            echo "OK: $pkg"
           done
-          if grep -Eq '^CONFIG_PACKAGE_(luci-app-)?nikki=y$' .config; then
-            echo "Nikki must not be enabled in Build 2"
+
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y$' .config
+
+          if grep -Ei '^(CONFIG_PACKAGE_.*(nikki|bandix).*=y)$' .config; then
+            echo "ERROR: Nikki or Bandix still enabled!"
             exit 1
           fi
+
+          echo "===== BUILD 2 CONFIGURATION VERIFIED ====="
 
       - name: Download package sources
         run: |
@@ -134,20 +205,24 @@ jobs:
       - name: Compile firmware
         run: |
           cd openwrt
+
           make -j"$(nproc)" || make -j1 V=s
+
           IMAGE="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
             -name '*cmcc_rax3000m*squashfs-sysupgrade.itb' -print -quit)"
+
           test -n "$IMAGE" || {
-            echo "NAND sysupgrade image for CMCC RAX3000M was not generated"
+            echo "ERROR: RAX3000M sysupgrade image not generated"
             ls -lah bin/targets/mediatek/filogic
             exit 1
           }
-          echo "Built image: $IMAGE"
+
+          echo "SUCCESS: $IMAGE"
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CMCC-RAX3000M-Build2-OpenClash
+          name: CMCC-RAX3000M-Build2-OpenClash-5G
           path: |
             openwrt/bin/targets/mediatek/filogic/*cmcc_rax3000m*
           if-no-files-found: error
