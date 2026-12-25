@@ -1,0 +1,314 @@
+name: Build 2 RAX3000M ImmortalWrt 25.12.4 Stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      ssh:
+        description: "Enable SSH debug session"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+env:
+  SOURCE_REPO: https://github.com/tfnhui/immortalwrt-mt798x-25.12
+  SOURCE_COMMIT: 5682ac8787f65e56a2d6555440a687535f59531b
+  SOURCE_EXPECTED_SYNC: ae65e1de69971b5a2e3cf7e39390ee93f274d488
+
+  CONFIG_FILE: rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config
+  MODEM_FEED: https://github.com/fildunsky/luci-app-5gmodem.git
+  OPENCLASH_REPO: https://github.com/Yogxx/OpenClash.git
+  OPENCLASH_TAG: v0.47.156
+  TINYFM_REPO: https://github.com/Yogxx/tinyfm-snapshot.git
+  TAILSCALE_LUCI_REPO: https://github.com/Yogxx/luci-app-tailscale-community.git
+  SPEEDTEST_REPO: https://github.com/MrManiesh/luci-app-speedtest-onyx.git
+
+  TZ: Asia/Jakarta
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout build configuration
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3-distutils rsync unzip \
+            zlib1g-dev file wget curl jq time xsltproc libelf-dev \
+            device-tree-compiler libxml2-utils liblzma-dev ccache
+          sudo timedatectl set-timezone "$TZ"
+          df -hT
+
+      - name: Clone and pin ImmortalWrt 25.12.4 MTK source
+        run: |
+          git clone "$SOURCE_REPO" openwrt
+          cd openwrt
+          git checkout --detach "$SOURCE_COMMIT"
+
+          ACTUAL_COMMIT="$(git rev-parse HEAD)"
+          ACTUAL_SYNC="$(cat .last_sync_commit)"
+
+          echo "Source commit: $ACTUAL_COMMIT"
+          echo "ImmortalWrt sync commit: $ACTUAL_SYNC"
+
+          test "$ACTUAL_COMMIT" = "$SOURCE_COMMIT"
+          test "$ACTUAL_SYNC" = "$SOURCE_EXPECTED_SYNC"
+
+          grep -q 'e660cbc' README.md
+          grep -q '9372bc8' README.md
+          echo "Pinned MTK source verified."
+
+      - name: Add modem feed and Yogxx applications
+        run: |
+          cd openwrt
+
+          # 5G Modem feed
+          echo "src-git modem $MODEM_FEED;master" >> feeds.conf.default
+
+          ./scripts/feeds update -a
+
+          # Install LuCI applications into the LuCI feed.
+          mkdir -p feeds/luci/applications
+
+          rm -rf feeds/luci/applications/luci-app-openclash
+          rm -rf feeds/luci/applications/luci-app-tinyfm
+          rm -rf feeds/luci/applications/luci-app-tailscale-community
+          rm -rf feeds/luci/applications/luci-app-speedtest-onyx
+
+          # OpenClash Yogxx v0.47.156
+          git clone --depth 1 --branch "$OPENCLASH_TAG" \
+            "$OPENCLASH_REPO" /tmp/openclash
+          cp -a /tmp/openclash/luci-app-openclash \
+            feeds/luci/applications/
+
+          # TinyFM Yogxx
+          git clone --depth 1 "$TINYFM_REPO" /tmp/tinyfm
+          test -f /tmp/tinyfm/luci-app-tinyfm/Makefile
+          cp -a /tmp/tinyfm/luci-app-tinyfm \
+            feeds/luci/applications/
+
+          # Tailscale Community Yogxx
+          git clone --depth 1 "$TAILSCALE_LUCI_REPO" \
+            feeds/luci/applications/luci-app-tailscale-community
+
+          # Speedtest Onyx
+          git clone --depth 1 "$SPEEDTEST_REPO" \
+            feeds/luci/applications/luci-app-speedtest-onyx
+
+          # Verify application Makefiles
+          test -f feeds/luci/applications/luci-app-openclash/Makefile
+          test -f feeds/luci/applications/luci-app-tinyfm/Makefile
+          test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
+          test -f feeds/luci/applications/luci-app-speedtest-onyx/Makefile
+
+          ./scripts/feeds install -a
+          ./scripts/feeds install golang
+          ./scripts/feeds install luci-app-5gmodem
+
+      - name: Load RAX3000M configuration and apply settings
+        run: |
+          cd openwrt
+
+          test -f "$GITHUB_WORKSPACE/$CONFIG_FILE"
+          cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+
+          # Remove Nikki and Bandix Plus.
+          sed -i '/^CONFIG_PACKAGE_.*nikki/d' .config
+          sed -i '/^CONFIG_PACKAGE_.*bandix/d' .config
+
+          # Requested applications and modem support.
+          cat >> .config <<'EOF'
+          CONFIG_PACKAGE_luci-app-openclash=y
+          CONFIG_PACKAGE_luci-app-tinyfm=y
+          CONFIG_PACKAGE_luci-app-tailscale-community=y
+          CONFIG_PACKAGE_tailscale=y
+          CONFIG_PACKAGE_luci-app-speedtest-onyx=y
+          CONFIG_PACKAGE_luci-app-5gmodem=y
+
+          CONFIG_PACKAGE_kmod-usb-acm=y
+          CONFIG_PACKAGE_kmod-usb-net=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y
+          CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
+          CONFIG_PACKAGE_kmod-usb-net-rndis=y
+          CONFIG_PACKAGE_kmod-usb-serial=y
+          CONFIG_PACKAGE_kmod-usb-serial-option=y
+          CONFIG_PACKAGE_kmod-usb-serial-qualcomm=y
+          CONFIG_PACKAGE_kmod-usb-wdm=y
+          EOF
+
+          # LAN IP: 192.168.2.1
+          sed -i 's/192\.168\.1\.1/192.168.2.1/g' \
+            package/base-files/files/bin/config_generate
+
+          # Conntrack max: 65535
+          grep -q 'nf_conntrack_max=65535' \
+            package/base-files/files/etc/sysctl.conf || \
+            echo 'net.netfilter.nf_conntrack_max=65535' \
+            >> package/base-files/files/etc/sysctl.conf
+
+          # NTP servers
+          sed -i 's/0\.openwrt\.pool\.ntp\.org/ntp.aliyun.com/g' \
+            package/base-files/files/bin/config_generate
+          sed -i 's/1\.openwrt\.pool\.ntp\.org/cn.ntp.org.cn/g' \
+            package/base-files/files/bin/config_generate
+          sed -i 's/2\.openwrt\.pool\.ntp\.org/cn.pool.ntp.org/g' \
+            package/base-files/files/bin/config_generate
+
+          make defconfig
+
+          # Speedtest Onyx is a native package.
+          # Ensure its symbol is available and enabled after defconfig.
+          grep -q 'config PACKAGE_luci-app-speedtest-onyx' \
+            tmp/.config-package.in
+
+          grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config || \
+            echo 'CONFIG_PACKAGE_luci-app-speedtest-onyx=y' >> .config
+
+          echo "===== TARGET CHECK ====="
+          grep -E '^(CONFIG_TARGET_mediatek=y|CONFIG_TARGET_mediatek_filogic=y|CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"|CONFIG_LINUX_6_12=y)$' .config
+
+          grep -q '^CONFIG_TARGET_mediatek=y$' .config
+          grep -q '^CONFIG_TARGET_mediatek_filogic=y$' .config
+          grep -q '^CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"$' .config
+          grep -q '^CONFIG_LINUX_6_12=y$' .config
+
+          echo "===== REQUIRED PACKAGE CHECK ====="
+
+          for pkg in \
+            luci-app-openclash \
+            luci-app-tinyfm \
+            luci-app-tailscale-community \
+            tailscale \
+            luci-app-speedtest-onyx \
+            luci-app-5gmodem \
+            kmod-usb-acm \
+            kmod-usb-net \
+            kmod-usb-net-cdc-ether \
+            kmod-usb-net-cdc-mbim \
+            kmod-usb-net-qmi-wwan \
+            kmod-usb-net-rndis \
+            kmod-usb-serial \
+            kmod-usb-serial-option \
+            kmod-usb-serial-qualcomm \
+            kmod-usb-wdm; do
+
+            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config || {
+              echo "ERROR: package not enabled: ${pkg}"
+              exit 1
+            }
+          done
+
+          if grep -Eiq '^CONFIG_PACKAGE_.*(nikki|bandix).*=[ym]' .config; then
+            echo "ERROR: Nikki or Bandix is still enabled."
+            exit 1
+          fi
+
+          echo "All requested packages are enabled."
+
+          echo "===== SOURCE VERSION ====="
+          git log -1 --format='%H %s'
+          cat .last_sync_commit
+
+      - name: SSH debug session
+        if: github.event.inputs.ssh == 'true'
+        uses: mxschmitt/action-tmate@v3
+
+      - name: Download sources
+        run: |
+          cd openwrt
+          make download -j"$(nproc)"
+          find dl -size -1024c -print -delete
+
+      - name: Compile firmware
+        id: compile
+        run: |
+          cd openwrt
+
+          echo "Build threads: $(nproc)"
+
+          make -j"$(nproc)" || make -j1 || make -j1 V=s
+
+          IMAGE="$(find bin/targets/mediatek/filogic \
+            -maxdepth 1 -type f \
+            -name '*cmcc_rax3000m*squashfs-sysupgrade.itb' \
+            -print -quit)"
+
+          if [ -z "$IMAGE" ]; then
+            echo "ERROR: NAND sysupgrade image was not generated."
+            find bin/targets/mediatek/filogic \
+              -maxdepth 1 -type f -printf '%f\n' || true
+            exit 1
+          fi
+
+          echo "Verified firmware: $IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "status=success" >> "$GITHUB_OUTPUT"
+
+      - name: Collect build information
+        if: steps.compile.outputs.status == 'success'
+        run: |
+          mkdir -p output
+
+          cp "${{ steps.compile.outputs.image }}" output/
+          cp openwrt/bin/targets/mediatek/filogic/*.manifest \
+            output/ 2>/dev/null || true
+          cp openwrt/.config output/config.buildinfo
+          cp openwrt/feeds.conf.default output/
+
+          cd output
+          sha256sum * > sha256sums.txt
+
+      - name: Upload firmware artifact
+        if: steps.compile.outputs.status == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: CMCC-RAX3000M-ImmortalWrt-25.12.4-Stable-NAND
+          path: output/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.compile.outputs.status == 'success'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rax3000m-immortalwrt-25.12.4-${{ github.run_number }}
+          name: CMCC RAX3000M ImmortalWrt 25.12.4 Stable #${{ github.run_number }}
+          body: |
+            Custom ImmortalWrt 25.12.4 MTK build for CMCC RAX3000M NAND.
+
+            Included:
+            - MTK WiFi support
+            - 5G Modem (fildunsky)
+            - OpenClash Yogxx v0.47.156
+            - TinyFM Yogxx
+            - Tailscale Community Yogxx
+            - Speedtest Onyx
+
+            Removed:
+            - Nikki
+            - Bandix Plus
+
+            Defaults:
+            - LAN: 192.168.2.1
+            - Conntrack max: 65535
+            - NTP: ntp.aliyun.com
+            - NTP: cn.ntp.org.cn
+            - NTP: cn.pool.ntp.org
+
+            Source commit:
+            5682ac8787f65e56a2d6555440a687535f59531b
+          files: output/*
