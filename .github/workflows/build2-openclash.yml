@@ -66,10 +66,15 @@ jobs:
           test -f /tmp/tinyfm-snapshot/luci-app-tinyfm/Makefile
           cp -a /tmp/tinyfm-snapshot/luci-app-tinyfm package/luci-app-tinyfm
 
-          # Tailscale Community LuCI package.
-          git clone --depth 1 https://github.com/Yogxx/luci-app-tailscale-community.git \
-            feeds/luci/applications/luci-app-tailscale-community
-          test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
+          # Tailscale Community LuCI package. The official LuCI feed already
+          # contains a package with this name, so keep Yogxx's copy as a local
+          # package override instead of cloning into the non-empty feed folder.
+          git clone --depth 1 https://github.com/Yogxx/luci-app-tailscale-community.git /tmp/yogxx-tailscale-community
+          test -f /tmp/yogxx-tailscale-community/luci-app-tailscale-community/Makefile
+          rm -f package/feeds/luci/luci-app-tailscale-community
+          cp -a /tmp/yogxx-tailscale-community/luci-app-tailscale-community \
+            package/luci-app-tailscale-community
+          test -f package/luci-app-tailscale-community/Makefile
 
           # Keep the base router configuration used by Build 1, but do not include Nikki.
           cp rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config .config
