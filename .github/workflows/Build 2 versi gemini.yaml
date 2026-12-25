@@ -33,6 +33,7 @@ env:
   CARBON_REPO: https://github.com/mrjoechen/luci-theme-carbon.git
 
   TZ: Asia/Jakarta
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
 
 jobs:
   build:
@@ -40,8 +41,16 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Prepare build environment
+      - name: Checkout workflow repository
         uses: actions/checkout@v4
+
+      - name: Restore CCache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: immortalwrt-rax3000m-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            immortalwrt-rax3000m-${{ runner.os }}-
 
       - name: Install dependencies
         run: |
@@ -93,6 +102,16 @@ jobs:
 
           sudo apt-get clean
 
+          mkdir -p "$CCACHE_DIR"
+
+          ccache -M 5G
+
+          echo "===== CCACHE VERSION ====="
+          ccache --version
+
+          echo "===== CCACHE CONFIGURATION ====="
+          ccache -s
+
       - name: Clone ImmortalWrt source
         run: |
           git clone "$SOURCE_REPO" immortalwrt
@@ -104,7 +123,6 @@ jobs:
           echo "===== SOURCE VERSION ====="
           git log -1 --oneline
 
-          echo "===== SOURCE COMMIT CHECK ====="
           ACTUAL_COMMIT="$(git rev-parse HEAD)"
 
           if [ "$ACTUAL_COMMIT" != "$SOURCE_COMMIT" ]; then
@@ -113,7 +131,6 @@ jobs:
           fi
 
           echo "✅ Source commit verified."
-
           echo "Expected sync reference: $SOURCE_EXPECTED_SYNC"
 
       - name: Add modem feed
@@ -177,13 +194,9 @@ jobs:
             "$CARBON_REPO" \
             package/luci-theme-carbon
 
-      - name: Register custom LuCI packages
+      - name: Check custom packages
         working-directory: immortalwrt
         run: |
-          echo "===== CHECK CUSTOM PACKAGES ====="
-
-          find package -maxdepth 2 -name Makefile | sort
-
           echo "===== CHECK OPENCLASH ====="
           test -f package/luci-app-openclash/Makefile
 
@@ -202,7 +215,7 @@ jobs:
           echo "===== CHECK CARBON ====="
           test -f package/luci-theme-carbon/Makefile
 
-          echo "===== CHECK MODEM PACKAGE ====="
+          echo "===== CHECK MODEM ====="
           find package/feeds/modem -name Makefile -print || true
 
           echo "✅ Custom package checks completed."
@@ -219,15 +232,13 @@ jobs:
 
           cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
 
-          echo "===== SAMBA4 INHERITED CONFIG ====="
+          echo "===== ORIGINAL SAMBA CONFIG ====="
           grep -inE 'samba4|samba' .config || true
 
           echo "===== REMOVE INHERITED SAMBA4 ====="
 
-          # Remove inherited Samba4 selections.
           sed -i -E '/^CONFIG_PACKAGE_[^=]*samba4[^=]*=/Id' .config
 
-          # Explicitly disable Samba4.
           cat >> .config <<'EOF'
           # CONFIG_PACKAGE_luci-app-samba4 is not set
           # CONFIG_PACKAGE_samba4-server is not set
@@ -239,6 +250,9 @@ jobs:
           echo "===== ENABLE BUILD 2 PACKAGES ====="
 
           cat >> .config <<'EOF'
+
+          # Compiler cache
+          CONFIG_CCACHE=y
 
           # OpenClash Yogxx
           CONFIG_PACKAGE_luci-app-openclash=y
@@ -287,7 +301,7 @@ jobs:
           CONFIG_PACKAGE_kmod-usb-serial-qualcomm=y
           CONFIG_PACKAGE_kmod-usb-wdm=y
 
-          # Samba4 explicitly disabled
+          # Samba4 disabled
           # CONFIG_PACKAGE_luci-app-samba4 is not set
           # CONFIG_PACKAGE_samba4-server is not set
           # CONFIG_PACKAGE_samba4-client is not set
@@ -307,7 +321,6 @@ jobs:
 
           uci set system.@system[0].zonename='Asia/Jakarta'
           uci set system.@system[0].timezone='WIB-7'
-          uci set system.@system[0].cronloglevel='8'
 
           uci -q delete system.ntp.server
           uci add_list system.ntp.server='ntp.aliyun.com'
@@ -332,7 +345,7 @@ jobs:
 
           find package -type l -name 'Config.in' -delete || true
 
-      - name: Run defconfig and validate Samba4
+      - name: Run defconfig and check Samba4
         working-directory: immortalwrt
         run: |
           echo "===== RUN MAKE DEFCONFIG ====="
@@ -344,12 +357,20 @@ jobs:
           if grep -Ei '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
             echo ""
             echo "❌ ERROR: Samba4 package is still enabled!"
-            echo "❌ BUILD STOPPED."
-            echo "❌ Download and compilation will NOT run."
+            echo "❌ BUILD STOPPED BEFORE DOWNLOAD AND COMPILATION."
             exit 1
           fi
 
           echo "✅ PASS: No Samba4 package enabled."
+
+          echo "===== CHECK CCache ====="
+
+          if ! grep -q '^CONFIG_CCACHE=y$' .config; then
+            echo "❌ ERROR: CCache is not enabled!"
+            exit 1
+          fi
+
+          echo "✅ CCache enabled."
 
           echo "===== CHECK TARGET ====="
 
@@ -381,8 +402,6 @@ jobs:
 
           echo "===== SET CARBON AS DEFAULT THEME ====="
 
-          mkdir -p files/etc/uci-defaults
-
           cat > files/etc/uci-defaults/99-default-theme <<'EOF'
           #!/bin/sh
           uci set luci.main.mediaurlbase='/luci-static/carbon'
@@ -392,27 +411,19 @@ jobs:
 
           chmod +x files/etc/uci-defaults/99-default-theme
 
-      - name: Final configuration validation before download
+      - name: Final configuration validation
         working-directory: immortalwrt
         run: |
           echo "===== FINAL SAMBA4 VALIDATION ====="
 
           if grep -Ei '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
             echo "❌ ERROR: Samba4 detected!"
-            echo "❌ Build stopped before download."
             exit 1
           fi
 
-          echo "✅ Samba4 completely disabled."
+          echo "✅ Samba4 disabled."
 
-          echo "===== TARGET VALIDATION ====="
-
-          grep -E '^CONFIG_TARGET_mediatek=y$' .config
-          grep -E '^CONFIG_TARGET_mediatek_filogic=y$' .config
-          grep -E '^CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"$' .config
-          grep -E '^CONFIG_LINUX_6_12=y$' .config
-
-          echo "===== PACKAGE VALIDATION ====="
+          echo "===== FINAL PACKAGE VALIDATION ====="
 
           for package in \
             luci-app-openclash \
@@ -430,9 +441,9 @@ jobs:
             fi
           done
 
-          echo "✅ All required packages are enabled."
+          echo "✅ All required packages enabled."
 
-          echo "===== CONFIGURATION SUMMARY ====="
+          echo "===== BUILD CONFIGURATION SUMMARY ====="
           grep -E '^CONFIG_PACKAGE_(luci-app-openclash|luci-app-tinyfm|luci-app-tailscale-community|tailscale|luci-app-speedtest-onyx|luci-app-netmonitor|luci-app-5gmodem|luci-theme-carbon)=' .config
 
       - name: Optional SSH debug session
@@ -445,18 +456,31 @@ jobs:
         run: |
           echo "===== DOWNLOAD SOURCES ====="
 
-          make download -j8
+          make download -j"$(nproc)"
 
-          echo "===== CHECK DOWNLOAD ERRORS ====="
-
-          find dl -type f | wc -l
+          echo "===== DOWNLOAD COMPLETE ====="
 
       - name: Compile firmware
         working-directory: immortalwrt
         run: |
-          echo "===== START COMPILATION ====="
+          echo "===== BUILD RESOURCES ====="
 
-          make -j$(nproc) || make -j1 V=s
+          nproc
+          free -h
+          df -h .
+
+          echo "===== CCACHE BEFORE BUILD ====="
+
+          ccache -M 5G
+          ccache -s
+
+          echo "===== START PARALLEL COMPILATION ====="
+
+          make -j"$(nproc)" || make -j1 V=s
+
+          echo "===== CCACHE AFTER BUILD ====="
+
+          ccache -s
 
       - name: Verify firmware output
         working-directory: immortalwrt
@@ -513,8 +537,6 @@ jobs:
           body: |
             ## ImmortalWrt 25.12.4 Stable - CMCC RAX3000M
 
-            Build 2 firmware.
-
             ### Features
             - MTK WiFi support
             - 5G modem integration
@@ -537,9 +559,11 @@ jobs:
             - Bandix
             - Samba4
 
-            Samba4 is checked immediately after make defconfig.
-            If Samba4 is enabled, the workflow stops before downloading
-            sources or compiling firmware.
+            ### Build optimization
+            - CCache 5 GB
+            - Parallel download
+            - Parallel compilation
+            - Samba4 validation before download and compilation
 
           files: firmware-output/*
           draft: false
