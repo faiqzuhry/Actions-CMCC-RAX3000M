@@ -350,6 +350,7 @@ jobs:
           CONFIG_PACKAGE_luci-app-5gmodem=y
 
           CONFIG_PACKAGE_netdata=y
+          CONFIG_PACKAGE_vnstat2=y
           CONFIG_PACKAGE_vnstati2=y
           CONFIG_PACKAGE_coreutils=y
           CONFIG_PACKAGE_coreutils-stat=y
@@ -422,7 +423,7 @@ jobs:
 
           echo "===== NETMONITOR DEPENDENCY CHECK ====="
 
-          for pkg in netdata vnstati2 coreutils coreutils-stat; do
+          for pkg in netdata vnstat2 coreutils coreutils-stat; do
             if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
               echo "ERROR: Netmonitor dependency not enabled: ${pkg}"
               exit 1
@@ -439,11 +440,12 @@ jobs:
           echo "===== FINAL APPLICATION CONFIG ====="
 
           grep -E \
-            '^CONFIG_PACKAGE_(luci-app-speedtest-onyx|luci-app-netmonitor)=' \
+            '^CONFIG_PACKAGE_(luci-app-speedtest-onyx|luci-app-netmonitor|vnstat2|vnstati2)=' \
             .config
 
           grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config
           grep -q '^CONFIG_PACKAGE_luci-app-netmonitor=y$' .config
+          grep -q '^CONFIG_PACKAGE_vnstat2=y$' .config
 
           # Default Carbon theme.
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -485,6 +487,7 @@ jobs:
             luci-app-speedtest-onyx \
             luci-app-netmonitor \
             netdata \
+            vnstat2 \
             vnstati2 \
             coreutils \
             coreutils-stat \
@@ -595,7 +598,7 @@ jobs:
             echo "Tailscale: Yogxx Community"
             echo "Speedtest: Onyx Edition"
             echo "Netmonitor: ${NETMONITOR_TAG}"
-            echo "Netmonitor dependencies: netdata, vnstati2, coreutils, coreutils-stat"
+            echo "Netmonitor dependencies: netdata, vnstat2, vnstati2, coreutils, coreutils-stat"
             echo "5G modem: fildunsky"
             echo "Build date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
             echo "Source commit: $(git rev-parse HEAD)"
@@ -629,7 +632,7 @@ jobs:
             - Tailscale Community Yogxx
             - Speedtest Onyx
             - Netmonitor v1.0.1
-            - Netmonitor dependencies: netdata, vnstati2, coreutils, coreutils-stat
+            - Netmonitor dependencies: netdata, vnstat2, vnstati2, coreutils, coreutils-stat
             - Carbon LuCI theme
 
             ### Default configuration
