@@ -77,8 +77,19 @@ jobs:
           cp -a /tmp/yogxx-tailscale-community package/luci-app-tailscale-community
           test -f package/luci-app-tailscale-community/Makefile
 
+          # Load the Build 1 config from the checked-out workflow repository.
+          # The config is NOT inside the freshly cloned OpenWrt source tree.
+          CONFIG_SOURCE="$GITHUB_WORKSPACE/rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config"
+          test -s "$CONFIG_SOURCE" || {
+            echo "Build 1 config not found in workflow repository: $CONFIG_SOURCE"
+            echo "Available router configs:"
+            find "$GITHUB_WORKSPACE/rax3000m" -maxdepth 3 -type f -name '*.config' -print 2>/dev/null || true
+            exit 1
+          }
+          cp "$CONFIG_SOURCE" .config
+          test -s .config
+
           # Keep the base router configuration used by Build 1, but do not include Nikki.
-          cp rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config .config
           sed -i '/^CONFIG_PACKAGE_luci-app-nikki=y$/d; /^CONFIG_PACKAGE_nikki=y$/d' .config
           sed -i '/^CONFIG_DEFAULT_luci-app-nikki=y$/d; /^CONFIG_DEFAULT_nikki=y$/d' .config
 
