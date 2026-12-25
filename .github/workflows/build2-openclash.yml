@@ -1,3 +1,4 @@
+
 name: Build 2 RAX3000M ImmortalWrt - MTK WiFi + 5G + OpenClash
 
 on:
@@ -44,37 +45,51 @@ jobs:
           cd openwrt
           git log -1 --oneline
 
-      - name: Add modem feed and update feeds
+      - name: Add modem and Speedtest Onyx feeds
         run: |
           cd openwrt
 
           echo 'src-git modem https://github.com/fildunsky/luci-app-5gmodem.git' >> feeds.conf.default
+          echo 'src-git onyx https://github.com/MrManiesh/luci-app-speedtest-onyx.git' >> feeds.conf.default
 
           ./scripts/feeds update -a
+
           ./scripts/feeds install -a
           ./scripts/feeds install golang
+
+          # Explicitly install Speedtest Onyx from its own feed.
+          ./scripts/feeds install -p onyx luci-app-speedtest-onyx
+
+          echo "===== VERIFY ONYX FEED ====="
+          test -f package/feeds/onyx/luci-app-speedtest-onyx/Makefile
+          echo "Speedtest Onyx feed detected successfully"
 
       - name: Add Build 2 packages and configure
         run: |
           cd openwrt
 
           echo "===== OPENCLASH YOGXX ====="
+
           git clone --depth 1 --branch v0.47.156 \
             https://github.com/Yogxx/OpenClash.git /tmp/yogxx-openclash
 
           test -f /tmp/yogxx-openclash/luci-app-openclash/Makefile
+
           rm -rf package/luci-app-openclash
           cp -a /tmp/yogxx-openclash/luci-app-openclash package/luci-app-openclash
 
           echo "===== TINYFM YOGXX ====="
+
           git clone --depth 1 \
             https://github.com/Yogxx/tinyfm-snapshot.git /tmp/tinyfm-snapshot
 
           test -f /tmp/tinyfm-snapshot/luci-app-tinyfm/Makefile
+
           rm -rf package/luci-app-tinyfm
           cp -a /tmp/tinyfm-snapshot/luci-app-tinyfm package/luci-app-tinyfm
 
           echo "===== TAILSCALE COMMUNITY YOGXX ====="
+
           git clone --depth 1 \
             https://github.com/Yogxx/luci-app-tailscale-community.git \
             /tmp/yogxx-tailscale-community
@@ -89,30 +104,15 @@ jobs:
           test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
 
           rm -rf package/feeds/luci/luci-app-tailscale-community
+
           ln -s ../../../feeds/luci/applications/luci-app-tailscale-community \
             package/feeds/luci/luci-app-tailscale-community
 
-          echo "===== SPEEDTEST ONYX ====="
+          echo "===== VERIFY SPEEDTEST ONYX ====="
 
-          git clone --depth 1 \
-            https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
-            /tmp/luci-app-speedtest-onyx
+          test -f package/feeds/onyx/luci-app-speedtest-onyx/Makefile
 
-          test -f /tmp/luci-app-speedtest-onyx/Makefile
-
-          # Register as a local OpenWrt package.
-          # Do not put it in feeds/luci because feed index
-          # has already been generated.
-          rm -rf package/luci-app-speedtest-onyx
-
-          cp -a /tmp/luci-app-speedtest-onyx \
-            package/luci-app-speedtest-onyx
-
-          test -f package/luci-app-speedtest-onyx/Makefile
-          test -d package/luci-app-speedtest-onyx/root
-          test -d package/luci-app-speedtest-onyx/htdocs
-
-          echo "Speedtest Onyx local package registered"
+          echo "Speedtest Onyx registered through feed"
 
           echo "===== LOAD BUILD 1 CONFIG ====="
 
@@ -126,7 +126,7 @@ jobs:
 
           cp "$CONFIG_SOURCE" .config
 
-          # Remove Nikki and Bandix Plus completely.
+          # Remove Nikki and Bandix Plus.
           sed -i '/nikki/Id; /bandix/Id' .config
 
           # Router customization.
@@ -180,6 +180,7 @@ jobs:
           EOF
 
           echo "===== RUN DEFCONFIG ====="
+
           make defconfig
 
           echo "===== VERIFY REQUIRED PACKAGES ====="
