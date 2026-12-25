@@ -45,24 +45,23 @@ jobs:
           cd openwrt
           git log -1 --oneline
 
-      - name: Add modem and Speedtest Onyx feeds
+      - name: Add modem feed and update feeds
         run: |
           cd openwrt
 
-          echo 'src-git modem https://github.com/fildunsky/luci-app-5gmodem.git' >> feeds.conf.default
-          echo 'src-git onyx https://github.com/MrManiesh/luci-app-speedtest-onyx.git' >> feeds.conf.default
+          # Remove Speedtest Onyx feed completely
+          sed -i '/src-git onyx /d' feeds.conf.default
+          sed -i '/src-link onyx /d' feeds.conf.default
+
+          # Add 5G modem feed
+          grep -q 'src-git modem ' feeds.conf.default || \
+            echo 'src-git modem https://github.com/fildunsky/luci-app-5gmodem.git' >> feeds.conf.default
 
           ./scripts/feeds update -a
-
           ./scripts/feeds install -a
           ./scripts/feeds install golang
 
-          # Explicitly install Speedtest Onyx from its own feed.
-          ./scripts/feeds install -p onyx luci-app-speedtest-onyx
-
-          echo "===== VERIFY ONYX FEED ====="
-          test -f package/feeds/onyx/luci-app-speedtest-onyx/Makefile
-          echo "Speedtest Onyx feed detected successfully"
+          echo "MODEM FEED READY"
 
       - name: Add Build 2 packages and configure
         run: |
@@ -108,11 +107,24 @@ jobs:
           ln -s ../../../feeds/luci/applications/luci-app-tailscale-community \
             package/feeds/luci/luci-app-tailscale-community
 
-          echo "===== VERIFY SPEEDTEST ONYX ====="
+          echo "===== SPEEDTEST ONYX LOCAL PACKAGE ====="
 
-          test -f package/feeds/onyx/luci-app-speedtest-onyx/Makefile
+          git clone --depth 1 \
+            https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
+            /tmp/luci-app-speedtest-onyx
 
-          echo "Speedtest Onyx registered through feed"
+          test -f /tmp/luci-app-speedtest-onyx/Makefile
+          test -d /tmp/luci-app-speedtest-onyx/root
+          test -d /tmp/luci-app-speedtest-onyx/htdocs
+
+          rm -rf package/luci-app-speedtest-onyx
+
+          cp -a /tmp/luci-app-speedtest-onyx \
+            package/luci-app-speedtest-onyx
+
+          test -f package/luci-app-speedtest-onyx/Makefile
+
+          echo "SPEEDTEST ONYX LOCAL PACKAGE READY"
 
           echo "===== LOAD BUILD 1 CONFIG ====="
 
@@ -126,10 +138,10 @@ jobs:
 
           cp "$CONFIG_SOURCE" .config
 
-          # Remove Nikki and Bandix Plus.
+          # Remove Nikki and Bandix Plus
           sed -i '/nikki/Id; /bandix/Id' .config
 
-          # Router customization.
+          # Router customization
           sed -i 's/192.168.1.1/192.168.2.1/g' \
             package/base-files/files/bin/config_generate
 
@@ -159,7 +171,7 @@ jobs:
           CONFIG_PACKAGE_luci-app-tailscale-community=y
           CONFIG_PACKAGE_tailscale=y
 
-          # Speedtest Onyx
+          # Speedtest Onyx local package
           CONFIG_PACKAGE_luci-app-speedtest-onyx=y
 
           # USB modem drivers
