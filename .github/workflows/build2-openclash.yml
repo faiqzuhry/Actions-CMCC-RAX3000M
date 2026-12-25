@@ -45,21 +45,52 @@ jobs:
           cd openwrt
           git log -1 --oneline
 
-      - name: Add modem feed and update feeds
+      - name: Prepare modem and Speedtest feeds
         run: |
           cd openwrt
+
+          echo "===== CLONE SPEEDTEST ONYX ====="
+
+          git clone --depth 1 \
+            https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
+            /tmp/luci-app-speedtest-onyx
+
+          test -f /tmp/luci-app-speedtest-onyx/Makefile
+          test -f /tmp/luci-app-speedtest-onyx/root/etc/config/speedtest
+
+          echo "===== REGISTER LOCAL ONYX FEED ====="
 
           sed -i '/src-git onyx /d' feeds.conf.default
           sed -i '/src-link onyx /d' feeds.conf.default
 
-          grep -q 'src-git modem ' feeds.conf.default || \
-            echo 'src-git modem https://github.com/fildunsky/luci-app-5gmodem.git' >> feeds.conf.default
+          echo 'src-link onyx /tmp/luci-app-speedtest-onyx' >> feeds.conf.default
+
+          echo "===== REGISTER MODEM FEED ====="
+
+          sed -i '/src-git modem /d' feeds.conf.default
+
+          echo 'src-git modem https://github.com/fildunsky/luci-app-5gmodem.git' >> feeds.conf.default
+
+          echo "===== UPDATE ALL FEEDS ====="
 
           ./scripts/feeds update -a
+
+          echo "===== INSTALL STANDARD PACKAGES ====="
+
           ./scripts/feeds install -a
           ./scripts/feeds install golang
 
-          echo "MODEM FEED READY"
+          echo "===== INSTALL SPEEDTEST FROM ONYX FEED ====="
+
+          ./scripts/feeds install -p onyx luci-app-speedtest-onyx
+
+          echo "===== VERIFY ONYX REGISTRATION ====="
+
+          test -f feeds/onyx/Makefile
+          test -f feeds/onyx/luci-app-speedtest-onyx/Makefile
+          test -L package/feeds/onyx/luci-app-speedtest-onyx
+
+          echo "SPEEDTEST ONYX FEED REGISTERED SUCCESSFULLY"
 
       - name: Add Build 2 packages and configure
         run: |
@@ -73,17 +104,22 @@ jobs:
           test -f /tmp/yogxx-openclash/luci-app-openclash/Makefile
 
           rm -rf package/luci-app-openclash
-          cp -a /tmp/yogxx-openclash/luci-app-openclash package/luci-app-openclash
+
+          cp -a /tmp/yogxx-openclash/luci-app-openclash \
+            package/luci-app-openclash
 
           echo "===== TINYFM YOGXX ====="
 
           git clone --depth 1 \
-            https://github.com/Yogxx/tinyfm-snapshot.git /tmp/tinyfm-snapshot
+            https://github.com/Yogxx/tinyfm-snapshot.git \
+            /tmp/tinyfm-snapshot
 
           test -f /tmp/tinyfm-snapshot/luci-app-tinyfm/Makefile
 
           rm -rf package/luci-app-tinyfm
-          cp -a /tmp/tinyfm-snapshot/luci-app-tinyfm package/luci-app-tinyfm
+
+          cp -a /tmp/tinyfm-snapshot/luci-app-tinyfm \
+            package/luci-app-tinyfm
 
           echo "===== TAILSCALE COMMUNITY YOGXX ====="
 
@@ -103,122 +139,31 @@ jobs:
           ln -s ../../../feeds/luci/applications/luci-app-tailscale-community \
             package/feeds/luci/luci-app-tailscale-community
 
-          echo "===== SPEEDTEST ONYX ====="
+          test -f package/feeds/luci/luci-app-tailscale-community/Makefile
 
-          git clone --depth 1 \
-            https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
-            /tmp/luci-app-speedtest-onyx
+          echo "===== VERIFY SPEEDTEST ONYX ====="
 
-          test -d /tmp/luci-app-speedtest-onyx/root
-          test -d /tmp/luci-app-speedtest-onyx/htdocs
-
-          rm -rf package/luci-app-speedtest-onyx
-          mkdir -p package/luci-app-speedtest-onyx
-
-          cp -a /tmp/luci-app-speedtest-onyx/root \
-            package/luci-app-speedtest-onyx/
-
-          cp -a /tmp/luci-app-speedtest-onyx/htdocs \
-            package/luci-app-speedtest-onyx/
-
-          # Use a standard OpenWrt package Makefile.
-          # This avoids LuCI feed detection problems.
-
-          cat > package/luci-app-speedtest-onyx/Makefile <<'EOF'
-          include $(TOPDIR)/rules.mk
-
-          PKG_NAME:=luci-app-speedtest-onyx
-          PKG_VERSION:=1.6
-          PKG_RELEASE:=2
-          PKG_LICENSE:=Apache-2.0
-          PKG_MAINTAINER:=Manish Matwa Choudhary
-
-          include $(INCLUDE_DIR)/package.mk
-
-          define Package/luci-app-speedtest-onyx
-            SECTION:=luci
-            CATEGORY:=LuCI
-            SUBMENU:=3. Applications
-            TITLE:=Speedtest.net Onyx Dashboard
-            DEPENDS:=+luci-base +curl +ca-bundle +jq +tar
-            PKGARCH:=all
-          endef
-
-          define Package/luci-app-speedtest-onyx/description
-            Speedtest.net Onyx Dashboard for OpenWrt.
-          endef
-
-          define Package/luci-app-speedtest-onyx/conffiles
-          /etc/config/speedtest
-          endef
-
-          define Build/Configure
-          endef
-
-          define Build/Compile
-          endef
-
-          define Package/luci-app-speedtest-onyx/install
-            $(INSTALL_DIR) $(1)
-            cp -a ./root/. $(1)/
-
-            $(INSTALL_DIR) $(1)/www
-            cp -a ./htdocs/. $(1)/www/
-
-            chmod 0755 $(1)/usr/libexec/* 2>/dev/null || true
-            chmod 0755 $(1)/etc/init.d/* 2>/dev/null || true
-          endef
-
-          define Package/luci-app-speedtest-onyx/postinst
-          #!/bin/sh
-          [ -n "$${IPKG_INSTROOT}" ] || {
-            chmod 0755 /etc/init.d/speedtest 2>/dev/null || true
-            chmod 0755 /usr/libexec/speedtest* 2>/dev/null || true
-            rm -rf /tmp/luci-indexcache /tmp/luci-modulecache
-            /etc/init.d/rpcd reload 2>/dev/null
-            if [ -f /etc/init.d/speedtest ]; then
-              /etc/init.d/speedtest enable 2>/dev/null
-              /etc/init.d/speedtest start 2>/dev/null
-            fi
-          }
-          exit 0
-          endef
-
-          define Package/luci-app-speedtest-onyx/prerm
-          #!/bin/sh
-          [ -n "$${IPKG_INSTROOT}" ] || {
-            if [ -f /etc/init.d/speedtest ]; then
-              /etc/init.d/speedtest stop 2>/dev/null
-              /etc/init.d/speedtest disable 2>/dev/null
-            fi
-          }
-          exit 0
-          endef
-
-          $(eval $(call BuildPackage,luci-app-speedtest-onyx))
-          EOF
-
-          test -f package/luci-app-speedtest-onyx/Makefile
-          test -f package/luci-app-speedtest-onyx/root/etc/config/speedtest
-
-          echo "SPEEDTEST ONYX PACKAGE CREATED"
+          test -f package/feeds/onyx/luci-app-speedtest-onyx/Makefile
 
           echo "===== LOAD BUILD 1 CONFIG ====="
 
           CONFIG_SOURCE="$GITHUB_WORKSPACE/rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config"
 
           test -s "$CONFIG_SOURCE" || {
-            echo "ERROR: Build 1 config not found: $CONFIG_SOURCE"
-            find "$GITHUB_WORKSPACE/rax3000m" -maxdepth 4 -type f -name '*.config' -print 2>/dev/null || true
+            echo "ERROR: Build 1 config not found"
+            find "$GITHUB_WORKSPACE/rax3000m" \
+              -maxdepth 4 -type f -name '*.config' -print 2>/dev/null || true
             exit 1
           }
 
           cp "$CONFIG_SOURCE" .config
 
-          # Remove Nikki and Bandix Plus
+          echo "===== REMOVE NIKKI AND BANDIX ====="
+
           sed -i '/nikki/Id; /bandix/Id' .config
 
-          # Router customization
+          echo "===== ROUTER CUSTOMIZATION ====="
+
           sed -i 's/192.168.1.1/192.168.2.1/g' \
             package/base-files/files/bin/config_generate
 
@@ -259,11 +204,13 @@ jobs:
           CONFIG_PACKAGE_kmod-usb-serial-qualcomm=y
           CONFIG_PACKAGE_kmod-usb-serial-wwan=y
 
-          # Modem protocols and utilities
+          # Modem protocols
           CONFIG_PACKAGE_luci-proto-qmi=y
           CONFIG_PACKAGE_luci-proto-mbim=y
           CONFIG_PACKAGE_uqmi=y
           CONFIG_PACKAGE_umbim=y
+
+          # 5G Modem
           CONFIG_PACKAGE_luci-app-5gmodem=y
 
           EOF
@@ -271,6 +218,13 @@ jobs:
           echo "===== RUN DEFCONFIG ====="
 
           make defconfig
+
+          echo "===== VERIFY TARGET ====="
+
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y$' .config || {
+            echo "ERROR: RAX3000M target missing"
+            exit 1
+          }
 
           echo "===== VERIFY REQUIRED PACKAGES ====="
 
@@ -300,19 +254,28 @@ jobs:
             echo "OK: $pkg"
           done
 
-          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y$' .config
+          echo "===== VERIFY NIKKI AND BANDIX REMOVAL ====="
 
           if grep -Ei '^(CONFIG_PACKAGE_.*(nikki|bandix).*=y)$' .config; then
-            echo "ERROR: Nikki or Bandix still enabled!"
+            echo "ERROR: Nikki or Bandix still enabled"
             exit 1
           fi
 
-          echo "===== BUILD 2 CONFIGURATION VERIFIED ====="
+          echo "===== FINAL PACKAGE VERIFICATION ====="
+
+          test -f package/feeds/onyx/luci-app-speedtest-onyx/Makefile
+          test -f package/luci-app-openclash/Makefile
+          test -f package/luci-app-tinyfm/Makefile
+          test -f package/feeds/luci/luci-app-tailscale-community/Makefile
+
+          echo "BUILD 2 CONFIGURATION VERIFIED"
 
       - name: Download package sources
         run: |
           cd openwrt
+
           make download -j8
+
           find dl -size -1024c -delete
 
       - name: Compile firmware
@@ -320,6 +283,8 @@ jobs:
           cd openwrt
 
           make -j"$(nproc)" || make -j1 V=s
+
+          echo "===== VERIFY GENERATED FIRMWARE ====="
 
           IMAGE="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
             -name '*cmcc_rax3000m*squashfs-sysupgrade.itb' -print -quit)"
