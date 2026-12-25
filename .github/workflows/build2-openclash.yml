@@ -60,7 +60,7 @@ jobs:
           sed -i '/src-git modem /d' feeds.conf.default
           sed -i '/src-link modem /d' feeds.conf.default
 
-          echo "===== ADD 5G MODEM FEED ====="
+          echo "===== ADD MODEM FEED ====="
 
           echo 'src-git modem https://github.com/fildunsky/luci-app-5gmodem.git' >> feeds.conf.default
 
@@ -80,12 +80,14 @@ jobs:
           echo "MODEM FEED READY"
 
       # =====================================================
-      # ADD CUSTOM PACKAGES
+      # CUSTOM PACKAGES AND CONFIGURATION
       # =====================================================
 
       - name: Add Build 2 packages and configure
         run: |
           cd openwrt
+
+          set -e
 
           # -------------------------------------------------
           # OPENCLASH YOGXX
@@ -151,27 +153,37 @@ jobs:
 
           # -------------------------------------------------
           # SPEEDTEST ONYX
+          # REGISTER AS LUCI PACKAGE
           # -------------------------------------------------
 
-          echo "===== SPEEDTEST ONYX LOCAL PACKAGE ====="
+          echo "===== SPEEDTEST ONYX ====="
 
           git clone --depth 1 \
             https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
             /tmp/luci-app-speedtest-onyx
 
           test -f /tmp/luci-app-speedtest-onyx/Makefile
-          test -d /tmp/luci-app-speedtest-onyx/root
+          test -f /tmp/luci-app-speedtest-onyx/root/etc/config/speedtest
           test -d /tmp/luci-app-speedtest-onyx/htdocs
 
-          rm -rf package/luci-app-speedtest-onyx
+          # Copy into LuCI applications feed
+          rm -rf feeds/luci/applications/luci-app-speedtest-onyx
 
           cp -a /tmp/luci-app-speedtest-onyx \
-            package/luci-app-speedtest-onyx
+            feeds/luci/applications/luci-app-speedtest-onyx
 
-          test -f package/luci-app-speedtest-onyx/Makefile
-          test -f package/luci-app-speedtest-onyx/root/etc/config/speedtest
+          # Register package through package/feeds/luci
+          rm -rf package/feeds/luci/luci-app-speedtest-onyx
 
-          echo "SPEEDTEST ONYX LOCAL PACKAGE READY"
+          ln -s ../../../feeds/luci/applications/luci-app-speedtest-onyx \
+            package/feeds/luci/luci-app-speedtest-onyx
+
+          # Verify real package and symlink
+          test -f feeds/luci/applications/luci-app-speedtest-onyx/Makefile
+          test -f package/feeds/luci/luci-app-speedtest-onyx/Makefile
+          test -L package/feeds/luci/luci-app-speedtest-onyx
+
+          echo "SPEEDTEST ONYX REGISTERED SUCCESSFULLY"
 
           # -------------------------------------------------
           # LOAD BUILD 1 CONFIG
@@ -304,6 +316,8 @@ jobs:
 
             if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
               echo "ERROR: Required package missing: $pkg"
+              echo "===== PACKAGE DIAGNOSTICS ====="
+              grep -i 'speedtest\|5gmodem\|openclash\|tailscale' .config || true
               exit 1
             fi
 
@@ -320,10 +334,10 @@ jobs:
           test -f package/luci-app-openclash/Makefile
           test -f package/luci-app-tinyfm/Makefile
           test -f package/feeds/luci/luci-app-tailscale-community/Makefile
-          test -f package/luci-app-speedtest-onyx/Makefile
+          test -f package/feeds/luci/luci-app-speedtest-onyx/Makefile
 
           # -------------------------------------------------
-          # VERIFY REMOVAL
+          # VERIFY NIKKI AND BANDIX REMOVAL
           # -------------------------------------------------
 
           echo "===== VERIFY NIKKI AND BANDIX REMOVAL ====="
