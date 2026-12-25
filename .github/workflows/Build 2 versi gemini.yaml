@@ -103,7 +103,6 @@ jobs:
           sudo apt-get clean
 
           mkdir -p "$CCACHE_DIR"
-
           ccache -M 5G
 
           echo "===== CCACHE VERSION ====="
@@ -147,11 +146,38 @@ jobs:
       - name: Add OpenClash Yogxx
         working-directory: immortalwrt
         run: |
+          echo "===== CLONE OPENCLASH YOGXX ====="
+
           git clone \
             --depth 1 \
             --branch "$OPENCLASH_TAG" \
             "$OPENCLASH_REPO" \
-            package/luci-app-openclash
+            openclash-source
+
+          echo "===== CHECK OPENCLASH SOURCE ====="
+
+          find openclash-source -maxdepth 3 -name Makefile -print
+
+          if [ ! -f openclash-source/luci-app-openclash/Makefile ]; then
+            echo "❌ ERROR: OpenClash Makefile not found!"
+            exit 1
+          fi
+
+          echo "===== INSTALL OPENCLASH PACKAGE ====="
+
+          rm -rf package/luci-app-openclash
+
+          mkdir -p package/luci-app-openclash
+
+          cp -a \
+            openclash-source/luci-app-openclash/. \
+            package/luci-app-openclash/
+
+          echo "===== VERIFY OPENCLASH ====="
+
+          test -f package/luci-app-openclash/Makefile
+
+          echo "✅ OpenClash Yogxx v$OPENCLASH_TAG installed."
 
       - name: Add TinyFM Yogxx
         working-directory: immortalwrt
@@ -199,21 +225,27 @@ jobs:
         run: |
           echo "===== CHECK OPENCLASH ====="
           test -f package/luci-app-openclash/Makefile
+          echo "✅ OpenClash OK"
 
           echo "===== CHECK TINYFM ====="
           test -f package/luci-app-tinyfm/Makefile
+          echo "✅ TinyFM OK"
 
           echo "===== CHECK TAILSCALE ====="
           test -f package/luci-app-tailscale-community/Makefile
+          echo "✅ Tailscale OK"
 
           echo "===== CHECK SPEEDTEST ====="
           test -f package/luci-app-speedtest-onyx/Makefile
+          echo "✅ Speedtest OK"
 
           echo "===== CHECK NETMONITOR ====="
           test -f package/luci-app-netmonitor/Makefile
+          echo "✅ Netmonitor OK"
 
           echo "===== CHECK CARBON ====="
           test -f package/luci-theme-carbon/Makefile
+          echo "✅ Carbon OK"
 
           echo "===== CHECK MODEM ====="
           find package/feeds/modem -name Makefile -print || true
@@ -247,7 +279,7 @@ jobs:
           # CONFIG_PACKAGE_samba4-utils is not set
           EOF
 
-          echo "===== ENABLE BUILD 2 PACKAGES ====="
+          echo "===== ENABLE BUILD 3 PACKAGES ====="
 
           cat >> .config <<'EOF'
 
@@ -313,7 +345,7 @@ jobs:
 
           mkdir -p files/etc/uci-defaults
 
-          cat > files/etc/uci-defaults/99-build2-settings <<'EOF'
+          cat > files/etc/uci-defaults/99-build3-settings <<'EOF'
           #!/bin/sh
 
           uci set network.lan.ipaddr='192.168.2.1'
@@ -331,13 +363,13 @@ jobs:
           exit 0
           EOF
 
-          chmod +x files/etc/uci-defaults/99-build2-settings
+          chmod +x files/etc/uci-defaults/99-build3-settings
 
           echo "===== CONNTRACK CONFIGURATION ====="
 
           cat >> files/etc/sysctl.conf <<'EOF'
 
-          # Build 2 connection tracking
+          # Build 3 connection tracking
           net.netfilter.nf_conntrack_max=65535
           EOF
 
@@ -363,7 +395,7 @@ jobs:
 
           echo "✅ PASS: No Samba4 package enabled."
 
-          echo "===== CHECK CCache ====="
+          echo "===== CHECK CCACHE ====="
 
           if ! grep -q '^CONFIG_CCACHE=y$' .config; then
             echo "❌ ERROR: CCache is not enabled!"
@@ -418,6 +450,7 @@ jobs:
 
           if grep -Ei '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
             echo "❌ ERROR: Samba4 detected!"
+            echo "❌ Build stopped before download."
             exit 1
           fi
 
@@ -444,6 +477,7 @@ jobs:
           echo "✅ All required packages enabled."
 
           echo "===== BUILD CONFIGURATION SUMMARY ====="
+
           grep -E '^CONFIG_PACKAGE_(luci-app-openclash|luci-app-tinyfm|luci-app-tailscale-community|tailscale|luci-app-speedtest-onyx|luci-app-netmonitor|luci-app-5gmodem|luci-theme-carbon)=' .config
 
       - name: Optional SSH debug session
@@ -519,7 +553,7 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ImmortalWrt-25.12.4-RAX3000M-Build2
+          name: ImmortalWrt-25.12.4-RAX3000M-Build3
           path: firmware-output/
           if-no-files-found: error
           retention-days: 14
@@ -527,13 +561,13 @@ jobs:
       - name: Generate release tag
         id: release_tag
         run: |
-          echo "tag=RAX3000M-25.12.4-Build2-$(date +'%Y%m%d-%H%M')" >> "$GITHUB_OUTPUT"
+          echo "tag=RAX3000M-25.12.4-Build3-$(date +'%Y%m%d-%H%M')" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_tag.outputs.tag }}
-          name: ImmortalWrt 25.12.4 RAX3000M Build 2
+          name: ImmortalWrt 25.12.4 RAX3000M Build 3
           body: |
             ## ImmortalWrt 25.12.4 Stable - CMCC RAX3000M
 
