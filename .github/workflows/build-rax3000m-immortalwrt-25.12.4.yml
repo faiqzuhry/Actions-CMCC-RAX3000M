@@ -105,15 +105,38 @@ jobs:
             feeds/luci/applications/
 
           # TinyFM Yogxx
-          git clone "$TINYFM_REPO" /tmp/yogxx-tinyfm
+          git clone --depth 1 "$TINYFM_REPO" /tmp/yogxx-tinyfm
+
           test -f /tmp/yogxx-tinyfm/luci-app-tinyfm/Makefile
           rm -rf feeds/luci/applications/luci-app-tinyfm
-          cp -a /tmp/yogxx-tinyfm/luci-app-tinyfm \
-            feeds/luci/applications/
+          mkdir -p feeds/luci/applications/luci-app-tinyfm
+          cp -a /tmp/yogxx-tinyfm/luci-app-tinyfm/. \
+            feeds/luci/applications/luci-app-tinyfm/
 
           # Tailscale Community
-          git clone "$TAILSCALE_LUCI_REPO" \
-            feeds/luci/applications/luci-app-tailscale-community
+          # Feeds install -a may already create this directory.
+          # Clone to temporary directory to avoid destination conflict.
+          echo "===== INSTALL TAILSCALE COMMUNITY ====="
+
+          git clone --depth 1 \
+            "$TAILSCALE_LUCI_REPO" /tmp/yogxx-tailscale
+
+          if [ ! -f /tmp/yogxx-tailscale/Makefile ]; then
+            echo "ERROR: Tailscale Makefile not found!"
+            find /tmp/yogxx-tailscale -maxdepth 4 -name Makefile
+            exit 1
+          fi
+
+          rm -rf feeds/luci/applications/luci-app-tailscale-community
+
+          mkdir -p feeds/luci/applications/luci-app-tailscale-community
+
+          cp -a /tmp/yogxx-tailscale/. \
+            feeds/luci/applications/luci-app-tailscale-community/
+
+          test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
+
+          echo "Tailscale Community installed successfully."
 
           # Netmonitor v1.0.1
           git clone --depth 1 --single-branch \
@@ -128,7 +151,7 @@ jobs:
             feeds/luci/applications/luci-app-netmonitor
 
           # Carbon theme
-          git clone "$CARBON_REPO" package/luci-theme-carbon
+          git clone --depth 1 "$CARBON_REPO" package/luci-theme-carbon
 
           # Check package sources
           test -f feeds/luci/applications/luci-app-openclash/Makefile
@@ -141,7 +164,7 @@ jobs:
         run: |
           cd openwrt
 
-          git clone "$SPEEDTEST_REPO" /tmp/luci-app-speedtest-onyx
+          git clone --depth 1 "$SPEEDTEST_REPO" /tmp/luci-app-speedtest-onyx
 
           test -d /tmp/luci-app-speedtest-onyx/root
           test -d /tmp/luci-app-speedtest-onyx/htdocs
