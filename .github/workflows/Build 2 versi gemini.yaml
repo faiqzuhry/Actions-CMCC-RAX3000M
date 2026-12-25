@@ -1,5 +1,5 @@
 
-name: Build 2 RAX3000M ImmortalWrt 25.12.4 Stable
+name: Build 3 RAX3000M ImmortalWrt 25.12.4 Stable
 
 on:
   workflow_dispatch:
