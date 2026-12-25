@@ -71,6 +71,7 @@ jobs:
         run: |
           git clone "$SOURCE_REPO" openwrt
           cd openwrt
+
           git checkout "$SOURCE_COMMIT"
 
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
@@ -86,13 +87,18 @@ jobs:
             "$SPEEDTEST_REPO" \
             custom-feeds/speedtest/luci-app-speedtest-onyx
 
-          test -f custom-feeds/speedtest/luci-app-speedtest-onyx/Makefile
+          test -f \
+            custom-feeds/speedtest/luci-app-speedtest-onyx/Makefile
 
-          echo "===== SPEEDTEST MAKEFILE ====="
-          grep -E 'LUCI_TITLE|LUCI_DEPENDS|PKG_NAME|PKGARCH|include.*luci.mk' \
+          # Use BusyBox tar instead of requiring a separate tar package.
+          sed -i 's/+tar//g' \
+            custom-feeds/speedtest/luci-app-speedtest-onyx/Makefile
+
+          echo "===== SPEEDTEST MAKEFILE DEPENDENCIES ====="
+          grep -E 'LUCI_DEPENDS|DEPENDS' \
             custom-feeds/speedtest/luci-app-speedtest-onyx/Makefile || true
 
-          # Register the local custom feed.
+          # Register local custom feed.
           if ! grep -q 'src-link speedtest ' feeds.conf.default; then
             echo "src-link speedtest $PWD/custom-feeds/speedtest" \
               >> feeds.conf.default
@@ -105,7 +111,7 @@ jobs:
         run: |
           cd openwrt
 
-          # Remove upstream OpenClash feed to avoid package conflict.
+          # Remove upstream OpenClash feed.
           sed -i '/^[[:space:]]*src-git[[:space:]]\+openclash[[:space:]]/d' \
             feeds.conf.default
 
@@ -203,7 +209,7 @@ jobs:
           git clone --depth 1 \
             "$CARBON_REPO" package/luci-theme-carbon
 
-          # Validate package sources.
+          # Validate application sources.
           test -f feeds/luci/applications/luci-app-openclash/Makefile
           test -f feeds/luci/applications/luci-app-tinyfm/Makefile
           test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
@@ -249,7 +255,7 @@ jobs:
 
           cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
 
-          # Remove Samba4 selections BEFORE defconfig.
+          # Remove Samba4 selections before defconfig.
           sed -i -E \
             '/^CONFIG_PACKAGE_[^=]*[Ss][Aa][Mm][Bb][Aa]4[^=]*=/d' \
             .config
@@ -260,7 +266,7 @@ jobs:
             exit 1
           fi
 
-          # Enable requested packages and Speedtest dependencies.
+          # Enable requested packages.
           cat >> .config <<'EOF'
           CONFIG_PACKAGE_luci-app-openclash=y
           CONFIG_PACKAGE_luci-app-tinyfm=y
@@ -272,7 +278,6 @@ jobs:
           CONFIG_PACKAGE_curl=y
           CONFIG_PACKAGE_ca-bundle=y
           CONFIG_PACKAGE_jq=y
-          CONFIG_PACKAGE_tar=y
 
           CONFIG_PACKAGE_luci-app-netmonitor=y
           CONFIG_PACKAGE_netdata=y
@@ -322,7 +327,7 @@ jobs:
           sed -i 's/2\.openwrt\.pool\.ntp\.org/cn.pool.ntp.org/g' \
             package/base-files/files/bin/config_generate
 
-          # Remove the known recursive feed links.
+          # Remove known recursive feed links.
           find package/feeds -type l \( \
             -name 'dnsdist' -o \
             -name 'luci-app-weechat' -o \
@@ -339,11 +344,22 @@ jobs:
 
           grep -q 'config PACKAGE_luci-app-speedtest-onyx' \
             tmp/.config-package.in || {
-              echo "ERROR: Speedtest Onyx Kconfig symbol is missing."
+              echo "ERROR: Speedtest Onyx Kconfig symbol missing."
               exit 1
             }
 
           echo "Speedtest Onyx Kconfig symbol found."
+
+          echo "===== CHECK SPEEDTEST MAKEFILE DEPENDENCIES ====="
+
+          if grep -E 'LUCI_DEPENDS|DEPENDS' \
+            package/feeds/speedtest/luci-app-speedtest-onyx/Makefile \
+            | grep -q '+tar'; then
+            echo "ERROR: Speedtest still depends on separate tar package."
+            exit 1
+          fi
+
+          echo "PASS: Separate tar dependency removed."
 
           echo "===== MAKE DEFCONFIG ====="
           make defconfig
@@ -364,8 +380,7 @@ jobs:
             luci-base \
             curl \
             ca-bundle \
-            jq \
-            tar; do
+            jq; do
 
             if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
               echo "ERROR: Speedtest dependency missing: $pkg"
@@ -458,7 +473,6 @@ jobs:
             curl \
             ca-bundle \
             jq \
-            tar \
             luci-app-netmonitor \
             netdata \
             vnstat2 \
