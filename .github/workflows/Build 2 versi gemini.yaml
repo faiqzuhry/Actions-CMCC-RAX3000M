@@ -260,9 +260,23 @@ jobs:
             '/^CONFIG_PACKAGE_[^=]*[Ss][Aa][Mm][Bb][Aa]4[^=]*=/d' \
             .config
 
+          # Remove only the conflicting LuCI OpenVPN Server application.
+          sed -i \
+            '/^CONFIG_PACKAGE_luci-app-openvpn-server=/d' \
+            .config
+
+          echo '# CONFIG_PACKAGE_luci-app-openvpn-server is not set' \
+            >> .config
+
           if grep -Ei \
             '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
             echo "ERROR: Samba4 still enabled in base config."
+            exit 1
+          fi
+
+          if grep -q \
+            '^CONFIG_PACKAGE_luci-app-openvpn-server=y$' .config; then
+            echo "ERROR: luci-app-openvpn-server still enabled."
             exit 1
           fi
 
@@ -374,6 +388,18 @@ jobs:
 
           echo "PASS: No Samba4 package enabled."
 
+          echo "===== OPENVPN SERVER CHECK AFTER DEFCONFIG ====="
+
+          if grep -q \
+            '^CONFIG_PACKAGE_luci-app-openvpn-server=[ym]$' .config; then
+            echo "ERROR: luci-app-openvpn-server is still enabled."
+            grep '^CONFIG_PACKAGE_luci-app-openvpn-server=' .config || true
+            exit 1
+          fi
+
+          echo "PASS: luci-app-openvpn-server removed."
+          echo "openvpn-openssl remains unchanged."
+
           echo "===== CHECK SPEEDTEST DEPENDENCIES ====="
 
           for pkg in \
@@ -428,6 +454,13 @@ jobs:
           if grep -Ei \
             '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
             echo "ERROR: Samba4 found in final config."
+            exit 1
+          fi
+
+          # Final OpenVPN Server check.
+          if grep -q \
+            '^CONFIG_PACKAGE_luci-app-openvpn-server=[ym]$' .config; then
+            echo "ERROR: luci-app-openvpn-server found in final config."
             exit 1
           fi
 
@@ -504,7 +537,14 @@ jobs:
             echo "OK: $pkg"
           done
 
-          # Final Samba4 guard.
+          # OpenVPN Server must remain disabled.
+          if grep -q \
+            '^CONFIG_PACKAGE_luci-app-openvpn-server=[ym]$' .config; then
+            echo "ERROR: luci-app-openvpn-server is enabled."
+            exit 1
+          fi
+
+          # Samba4 must remain disabled.
           if grep -Ei \
             '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
             echo "ERROR: Samba4 is enabled."
@@ -566,6 +606,14 @@ jobs:
             exit 1
           fi
 
+          # Check generated package manifest for OpenVPN Server LuCI app.
+          if find bin/targets/mediatek/filogic -type f \
+            \( -name '*.manifest' -o -name 'packages.txt' \) \
+            -exec grep -F 'luci-app-openvpn-server' {} \; | grep -q .; then
+            echo "ERROR: luci-app-openvpn-server found in generated package manifest."
+            exit 1
+          fi
+
       - name: Generate build information
         run: |
           cd openwrt
@@ -585,6 +633,7 @@ jobs:
             echo "Netmonitor: ${NETMONITOR_TAG}"
             echo "5G modem: fildunsky"
             echo "Samba4: excluded"
+            echo "LuCI OpenVPN Server: excluded"
             echo "Nikki: excluded"
             echo "Bandix: excluded"
             echo "Source commit: $(git rev-parse HEAD)"
@@ -620,6 +669,7 @@ jobs:
             - Netmonitor v1.0.1
             - Carbon theme
             - Samba4 excluded
+            - LuCI OpenVPN Server excluded
             - Nikki and Bandix excluded
 
             Default LAN: 192.168.2.1
