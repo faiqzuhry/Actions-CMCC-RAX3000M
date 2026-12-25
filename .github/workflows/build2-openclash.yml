@@ -92,7 +92,6 @@ jobs:
           ln -s ../../../feeds/luci/applications/luci-app-tailscale-community \
             package/feeds/luci/luci-app-tailscale-community
 
-
           echo "===== SPEEDTEST ONYX ====="
 
           git clone --depth 1 \
@@ -101,21 +100,19 @@ jobs:
 
           test -f /tmp/luci-app-speedtest-onyx/Makefile
 
-          # Register Onyx as a LuCI feed application
-          rm -rf feeds/luci/applications/luci-app-speedtest-onyx
+          # Register as a local OpenWrt package.
+          # Do not put it in feeds/luci because feed index
+          # has already been generated.
+          rm -rf package/luci-app-speedtest-onyx
 
           cp -a /tmp/luci-app-speedtest-onyx \
-            feeds/luci/applications/luci-app-speedtest-onyx
+            package/luci-app-speedtest-onyx
 
-          # Register package through the LuCI feed
-          rm -rf package/feeds/luci/luci-app-speedtest-onyx
+          test -f package/luci-app-speedtest-onyx/Makefile
+          test -d package/luci-app-speedtest-onyx/root
+          test -d package/luci-app-speedtest-onyx/htdocs
 
-          ln -s ../../../feeds/luci/applications/luci-app-speedtest-onyx \
-            package/feeds/luci/luci-app-speedtest-onyx
-
-          test -f package/feeds/luci/luci-app-speedtest-onyx/Makefile
-
-          echo "Speedtest Onyx registered successfully"
+          echo "Speedtest Onyx local package registered"
 
           echo "===== LOAD BUILD 1 CONFIG ====="
 
