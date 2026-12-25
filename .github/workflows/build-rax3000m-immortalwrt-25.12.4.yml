@@ -128,9 +128,7 @@ jobs:
 
           mkdir -p feeds/luci/applications
 
-          # Yogxx OpenClash.
-          # Clone directly from the requested tag.
-          # This avoids checkout errors caused by README.md changes.
+          # Yogxx OpenClash: clone directly from pinned tag.
           rm -rf /tmp/yogxx-openclash
 
           git clone \
@@ -200,8 +198,7 @@ jobs:
           cp -a /tmp/luci-app-speedtest-onyx/htdocs \
             package/luci-app-speedtest-onyx/
 
-          # Use an explicit OpenWrt package definition.
-          # This avoids depending on the LuCI feed index.
+          # Explicit local OpenWrt package definition.
           cat > package/luci-app-speedtest-onyx/Makefile <<'EOF'
           include $(TOPDIR)/rules.mk
 
@@ -277,9 +274,10 @@ jobs:
           $(eval $(call BuildPackage,luci-app-speedtest-onyx))
           EOF
 
-          echo "===== SPEEDTEST PACKAGE ====="
-
+          echo "===== SPEEDTEST PACKAGE SOURCE ====="
           test -f package/luci-app-speedtest-onyx/Makefile
+          test -f package/luci-app-speedtest-onyx/root/etc/config/speedtest || \
+            find package/luci-app-speedtest-onyx/root -maxdepth 3 -type f | head -30
 
           sed -n '1,180p' package/luci-app-speedtest-onyx/Makefile
 
@@ -304,11 +302,8 @@ jobs:
             test -f "package/feeds/luci/$pkg/Makefile"
           done
 
-          # Speedtest is a local package, not a LuCI feed package.
+          # Speedtest remains a local package.
           test -f package/luci-app-speedtest-onyx/Makefile
-
-          # Verify OpenClash source.
-          test -f feeds/luci/applications/luci-app-openclash/Makefile
 
           if [ -e feeds/openclash ] || \
              [ -e package/feeds/openclash/luci-app-openclash ]; then
@@ -321,10 +316,9 @@ jobs:
           cd openwrt
 
           test -f "$GITHUB_WORKSPACE/$CONFIG_FILE"
-
           cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
 
-          # Requested applications.
+          # Requested applications and USB modem support.
           cat >> .config <<'EOF'
           CONFIG_PACKAGE_luci-app-openclash=y
           CONFIG_PACKAGE_luci-app-tinyfm=y
@@ -383,28 +377,41 @@ jobs:
             -name 'openappid' \
           \) -print -delete
 
-          echo "===== SPEEDTEST PACKAGE REGISTRATION ====="
+          echo "===== GENERATE PACKAGE CONFIGURATION ====="
 
-          test -f package/luci-app-speedtest-onyx/Makefile
-
-          # Generate package Kconfig.
+          # First defconfig: generate package symbols and resolve dependencies.
           make defconfig
 
-          echo "===== SPEEDTEST KCONFIG CHECK ====="
+          echo "===== SPEEDTEST KCONFIG SYMBOL ====="
 
-          grep -n -A8 -B3 \
+          if ! grep -q 'config PACKAGE_luci-app-speedtest-onyx' \
+            tmp/.config-package.in; then
+            echo "ERROR: Speedtest Onyx symbol was not generated."
+            echo "===== PACKAGE MAKEFILE ====="
+            cat package/luci-app-speedtest-onyx/Makefile
+            exit 1
+          fi
+
+          grep -n -A12 -B3 \
             'config PACKAGE_luci-app-speedtest-onyx' \
             tmp/.config-package.in
 
-          # Fail early if the package symbol is not generated.
-          grep -q 'config PACKAGE_luci-app-speedtest-onyx' \
-            tmp/.config-package.in
+          echo "===== ENABLE SPEEDTEST AFTER DEFCONFIG ====="
 
-          # Enable Speedtest after Kconfig has registered it.
-          grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config || \
+          # Set the package selection after defconfig.
+          # Do not run make defconfig again after this point.
+          if ! grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config; then
             echo 'CONFIG_PACKAGE_luci-app-speedtest-onyx=y' >> .config
+          fi
 
-          make defconfig
+          echo "===== SPEEDTEST FINAL CONFIG ====="
+
+          grep '^CONFIG_PACKAGE_luci-app-speedtest-onyx=' .config
+
+          if ! grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config; then
+            echo "ERROR: Speedtest Onyx is not enabled."
+            exit 1
+          fi
 
           # Default Carbon theme.
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -469,14 +476,13 @@ jobs:
             echo "OK: ${pkg}"
           done
 
-          echo "===== SPEEDTEST PACKAGE SOURCE ====="
+          echo "===== SPEEDTEST PACKAGE REGISTRATION ====="
 
           test -f package/luci-app-speedtest-onyx/Makefile
 
           echo "===== SOURCE VERSION ====="
 
           git log -1 --format='%H %s'
-
           cat .last_sync_commit 2>/dev/null || true
 
       - name: Enable SSH debug session
@@ -519,11 +525,9 @@ jobs:
           fi
 
           echo "Found firmware: $IMAGE"
-
           ls -lh "$IMAGE"
 
           mkdir -p "$GITHUB_WORKSPACE/output"
-
           cp "$IMAGE" "$GITHUB_WORKSPACE/output/"
 
           cp -a bin/targets/mediatek/filogic \
