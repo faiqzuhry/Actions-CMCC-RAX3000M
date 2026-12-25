@@ -101,16 +101,14 @@ jobs:
           echo "Source commit verified."
           echo "Expected sync reference: $SOURCE_EXPECTED_SYNC"
 
-      - name: Register feeds and install packages
+      - name: Register modem feed and install standard feeds
         working-directory: immortalwrt
         run: |
-          echo "===== REGISTER CUSTOM FEEDS ====="
+          echo "===== REGISTER MODEM FEED ====="
 
-          grep -q '^src-git modem ' feeds.conf.default || \
+          if ! grep -q '^src-git modem ' feeds.conf.default; then
             echo "src-git modem $MODEM_REPO" >> feeds.conf.default
-
-          grep -q '^src-git speedtest ' feeds.conf.default || \
-            echo "src-git speedtest $SPEEDTEST_REPO" >> feeds.conf.default
+          fi
 
           echo "===== UPDATE FEEDS ====="
           ./scripts/feeds update -a
@@ -121,25 +119,68 @@ jobs:
           echo "===== INSTALL MODEM FEED ====="
           ./scripts/feeds install -a -p modem
 
-          echo "===== INSTALL SPEEDTEST FEED ====="
-          ./scripts/feeds install -a -p speedtest
+      - name: Add Speedtest Onyx local feed
+        working-directory: immortalwrt
+        run: |
+          echo "===== CLONE SPEEDTEST ONYX SOURCE ====="
 
-          echo "===== VERIFY SPEEDTEST FEED ====="
-          find package/feeds/speedtest -maxdepth 3 -name Makefile -print
+          git clone --depth 1 \
+            "$SPEEDTEST_REPO" \
+            speedtest-source
 
-          if ! find package/feeds/speedtest -maxdepth 3 \
-            -name Makefile -print -quit | grep -q .; then
-            echo "ERROR: Speedtest feed did not install a package!"
+          echo "===== VERIFY SPEEDTEST MAKEFILE ====="
+
+          if [ ! -f speedtest-source/Makefile ]; then
+            echo "ERROR: Speedtest Onyx Makefile not found!"
+            find speedtest-source -maxdepth 4 -name Makefile -print
             exit 1
           fi
+
+          grep -E 'PKG_NAME|LUCI_TITLE|LUCI_DEPENDS' \
+            speedtest-source/Makefile || true
+
+          echo "===== CREATE LOCAL FEED STRUCTURE ====="
+
+          mkdir -p custom-feeds/speedtest/luci-app-speedtest-onyx
+
+          cp -a speedtest-source/. \
+            custom-feeds/speedtest/luci-app-speedtest-onyx/
+
+          test -f \
+            custom-feeds/speedtest/luci-app-speedtest-onyx/Makefile
+
+          echo "===== REGISTER LOCAL SPEEDTEST FEED ====="
+
+          SPEEDTEST_FEED_PATH="$PWD/custom-feeds/speedtest"
+
+          if ! grep -q '^src-link speedtest ' feeds.conf.default; then
+            echo "src-link speedtest $SPEEDTEST_FEED_PATH" \
+              >> feeds.conf.default
+          fi
+
+          echo "===== UPDATE SPEEDTEST FEED ====="
+          ./scripts/feeds update speedtest
+
+          echo "===== INSTALL SPEEDTEST PACKAGE ====="
+          ./scripts/feeds install -a -p speedtest
+
+          echo "===== VERIFY INSTALLED SPEEDTEST ====="
+
+          if [ ! -f \
+            package/feeds/speedtest/luci-app-speedtest-onyx/Makefile ]; then
+            echo "ERROR: Speedtest package was not installed!"
+            find package/feeds -maxdepth 4 -name Makefile -print
+            exit 1
+          fi
+
+          echo "Speedtest Onyx feed installed."
 
       - name: Add OpenClash Yogxx
         working-directory: immortalwrt
         run: |
           echo "===== CLONE OPENCLASH YOGXX ====="
 
-          git clone \
-            --depth 1 \
+          git clone --depth 1 \
             --branch "$OPENCLASH_TAG" \
             "$OPENCLASH_REPO" \
             openclash-source
@@ -150,13 +191,10 @@ jobs:
             exit 1
           fi
 
-          echo "===== INSTALL OPENCLASH ====="
-
           rm -rf package/luci-app-openclash
           mkdir -p package/luci-app-openclash
 
-          cp -a \
-            openclash-source/luci-app-openclash/. \
+          cp -a openclash-source/luci-app-openclash/. \
             package/luci-app-openclash/
 
           test -f package/luci-app-openclash/Makefile
@@ -168,8 +206,7 @@ jobs:
         run: |
           echo "===== CLONE TINYFM YOGXX ====="
 
-          git clone \
-            --depth 1 \
+          git clone --depth 1 \
             "$TINYFM_REPO" \
             tinyfm-source
 
@@ -179,13 +216,10 @@ jobs:
             exit 1
           fi
 
-          echo "===== INSTALL TINYFM ====="
-
           rm -rf package/luci-app-tinyfm
           mkdir -p package/luci-app-tinyfm
 
-          cp -a \
-            tinyfm-source/luci-app-tinyfm/. \
+          cp -a tinyfm-source/luci-app-tinyfm/. \
             package/luci-app-tinyfm/
 
           test -f package/luci-app-tinyfm/Makefile
@@ -197,8 +231,7 @@ jobs:
         run: |
           echo "===== CLONE TAILSCALE COMMUNITY ====="
 
-          git clone \
-            --depth 1 \
+          git clone --depth 1 \
             "$TAILSCALE_REPO" \
             tailscale-source
 
@@ -207,8 +240,6 @@ jobs:
             find tailscale-source -maxdepth 4 -name Makefile -print
             exit 1
           fi
-
-          echo "===== INSTALL TAILSCALE COMMUNITY ====="
 
           rm -rf package/luci-app-tailscale-community
           mkdir -p package/luci-app-tailscale-community
@@ -225,8 +256,7 @@ jobs:
         run: |
           echo "===== CLONE NETMONITOR ====="
 
-          git clone \
-            --depth 1 \
+          git clone --depth 1 \
             --branch "$NETMONITOR_TAG" \
             "$NETMONITOR_REPO" \
             package/luci-app-netmonitor
@@ -240,8 +270,7 @@ jobs:
         run: |
           echo "===== CLONE CARBON THEME ====="
 
-          git clone \
-            --depth 1 \
+          git clone --depth 1 \
             "$CARBON_REPO" \
             package/luci-theme-carbon
 
@@ -264,15 +293,9 @@ jobs:
           test -f package/luci-app-tailscale-community/Makefile
           echo "Tailscale OK"
 
-          echo "===== CHECK SPEEDTEST FEED ====="
-          find package/feeds/speedtest -maxdepth 3 -name Makefile -print
-
-          if ! grep -Rqs 'luci-app-speedtest-onyx' \
-            package/feeds/speedtest; then
-            echo "ERROR: Speedtest Onyx package not found in feed!"
-            exit 1
-          fi
-
+          echo "===== CHECK SPEEDTEST ====="
+          test -f \
+            package/feeds/speedtest/luci-app-speedtest-onyx/Makefile
           echo "Speedtest Onyx OK"
 
           echo "===== CHECK NETMONITOR ====="
@@ -305,7 +328,8 @@ jobs:
 
           echo "===== REMOVE INHERITED SAMBA4 ====="
 
-          sed -i -E '/^CONFIG_PACKAGE_[^=]*samba4[^=]*=/Id' .config
+          sed -i -E \
+            '/^CONFIG_PACKAGE_[^=]*samba4[^=]*=/Id' .config
 
           cat >> .config <<'EOF'
           # CONFIG_PACKAGE_luci-app-samba4 is not set
@@ -355,8 +379,6 @@ jobs:
           CONFIG_PACKAGE_kmod-usb-serial-qualcomm=y
           CONFIG_PACKAGE_kmod-usb-wdm=y
 
-          CONFIG_PACKAGE_luci-theme-carbon=y
-
           # Samba4 disabled
           # CONFIG_PACKAGE_luci-app-samba4 is not set
           # CONFIG_PACKAGE_samba4-server is not set
@@ -397,7 +419,7 @@ jobs:
           net.netfilter.nf_conntrack_max=65535
           EOF
 
-          echo "===== CONFIGURATION PREPARED ====="
+          echo "Configuration prepared."
 
       - name: Run defconfig and check Samba4
         working-directory: immortalwrt
@@ -409,7 +431,6 @@ jobs:
 
           if grep -Ei '^CONFIG_PACKAGE_[^=]*samba4[^=]*=[ym]$' .config; then
             echo "ERROR: Samba4 package is still enabled!"
-            echo "BUILD STOPPED BEFORE DOWNLOAD AND COMPILATION."
             exit 1
           fi
 
@@ -417,10 +438,10 @@ jobs:
 
           echo "===== CHECK CCACHE ====="
 
-          if ! grep -q '^CONFIG_CCACHE=y$' .config; then
+          grep -q '^CONFIG_CCACHE=y$' .config || {
             echo "ERROR: CCache is not enabled!"
             exit 1
-          fi
+          }
 
           echo "CCache enabled."
 
@@ -433,7 +454,8 @@ jobs:
 
           echo "===== CHECK SPEEDTEST KCONFIG ====="
 
-          if ! grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config; then
+          if ! grep -q \
+            '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config; then
             echo "ERROR: Speedtest Onyx was not enabled after defconfig."
             grep -i speedtest .config || true
             grep -i speedtest tmp/.config-package.in || true
@@ -444,10 +466,10 @@ jobs:
 
           echo "===== CHECK NETMONITOR ====="
 
-          if ! grep -q '^CONFIG_PACKAGE_luci-app-netmonitor=y$' .config; then
+          grep -q '^CONFIG_PACKAGE_luci-app-netmonitor=y$' .config || {
             echo "ERROR: Netmonitor is not enabled!"
             exit 1
-          fi
+          }
 
           for package in \
             netdata \
