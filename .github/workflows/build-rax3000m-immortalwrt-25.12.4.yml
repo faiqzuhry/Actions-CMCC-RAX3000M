@@ -129,31 +129,48 @@ jobs:
           mkdir -p feeds/luci/applications
 
           # Yogxx OpenClash.
+          # Clone directly from the requested tag.
+          # This avoids checkout errors caused by README.md changes.
           rm -rf /tmp/yogxx-openclash
-          git clone "$OPENCLASH_REPO" /tmp/yogxx-openclash
-          cd /tmp/yogxx-openclash
-          git checkout "$OPENCLASH_TAG"
-          cd "$GITHUB_WORKSPACE/openwrt"
+
+          git clone \
+            --depth 1 \
+            --single-branch \
+            --branch "$OPENCLASH_TAG" \
+            "$OPENCLASH_REPO" \
+            /tmp/yogxx-openclash
+
+          test -f /tmp/yogxx-openclash/luci-app-openclash/Makefile
 
           rm -rf feeds/luci/applications/luci-app-openclash
+
           cp -a /tmp/yogxx-openclash/luci-app-openclash \
             feeds/luci/applications/
 
+          echo "===== OPENCLASH VERSION ====="
+          git -C /tmp/yogxx-openclash describe --tags --always
+
           # Yogxx TinyFM.
           rm -rf /tmp/yogxx-tinyfm
+
           git clone "$TINYFM_REPO" /tmp/yogxx-tinyfm
 
+          test -f /tmp/yogxx-tinyfm/luci-app-tinyfm/Makefile
+
           rm -rf feeds/luci/applications/luci-app-tinyfm
+
           cp -a /tmp/yogxx-tinyfm/luci-app-tinyfm \
             feeds/luci/applications/
 
           # Yogxx Tailscale Community.
           rm -rf feeds/luci/applications/luci-app-tailscale-community
+
           git clone "$TAILSCALE_LUCI_REPO" \
             feeds/luci/applications/luci-app-tailscale-community
 
           # Carbon theme.
           rm -rf package/luci-theme-carbon
+
           git clone "$CARBON_REPO" package/luci-theme-carbon
 
           echo "===== CUSTOM APPLICATION CHECK ====="
@@ -168,6 +185,7 @@ jobs:
           cd openwrt
 
           rm -rf /tmp/luci-app-speedtest-onyx
+
           git clone "$SPEEDTEST_REPO" /tmp/luci-app-speedtest-onyx
 
           test -f /tmp/luci-app-speedtest-onyx/Makefile
@@ -260,7 +278,9 @@ jobs:
           EOF
 
           echo "===== SPEEDTEST PACKAGE ====="
+
           test -f package/luci-app-speedtest-onyx/Makefile
+
           sed -n '1,180p' package/luci-app-speedtest-onyx/Makefile
 
       - name: Register custom LuCI applications
@@ -301,6 +321,7 @@ jobs:
           cd openwrt
 
           test -f "$GITHUB_WORKSPACE/$CONFIG_FILE"
+
           cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
 
           # Requested applications.
@@ -449,10 +470,13 @@ jobs:
           done
 
           echo "===== SPEEDTEST PACKAGE SOURCE ====="
+
           test -f package/luci-app-speedtest-onyx/Makefile
 
           echo "===== SOURCE VERSION ====="
+
           git log -1 --format='%H %s'
+
           cat .last_sync_commit 2>/dev/null || true
 
       - name: Enable SSH debug session
@@ -495,9 +519,11 @@ jobs:
           fi
 
           echo "Found firmware: $IMAGE"
+
           ls -lh "$IMAGE"
 
           mkdir -p "$GITHUB_WORKSPACE/output"
+
           cp "$IMAGE" "$GITHUB_WORKSPACE/output/"
 
           cp -a bin/targets/mediatek/filogic \
