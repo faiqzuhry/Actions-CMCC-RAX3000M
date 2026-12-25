@@ -70,10 +70,11 @@ jobs:
           # contains a package with this name, so keep Yogxx's copy as a local
           # package override instead of cloning into the non-empty feed folder.
           git clone --depth 1 https://github.com/Yogxx/luci-app-tailscale-community.git /tmp/yogxx-tailscale-community
-          test -f /tmp/yogxx-tailscale-community/luci-app-tailscale-community/Makefile
-          rm -f package/feeds/luci/luci-app-tailscale-community
-          cp -a /tmp/yogxx-tailscale-community/luci-app-tailscale-community \
-            package/luci-app-tailscale-community
+          # This repository is itself the LuCI package; its Makefile is at the repo root.
+          test -f /tmp/yogxx-tailscale-community/Makefile
+          # Remove the feed-installed link/package so the Yogxx community package takes precedence.
+          rm -rf package/feeds/luci/luci-app-tailscale-community
+          cp -a /tmp/yogxx-tailscale-community package/luci-app-tailscale-community
           test -f package/luci-app-tailscale-community/Makefile
 
           # Keep the base router configuration used by Build 1, but do not include Nikki.
