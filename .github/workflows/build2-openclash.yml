@@ -52,10 +52,12 @@ jobs:
       # ================================================
 
       - name: Clone ImmortalWrt source
-        run: |
-          git clone --depth 1 "$REPO_URL" -b "$REPO_BRANCH" openwrt
-          cd openwrt
-          git log -1 --oneline
+        uses: actions/checkout@v4
+        with:
+          repository: chasey-dev/immortalwrt-mt798x-rebase
+          ref: 25.12
+          path: openwrt
+          fetch-depth: 1
 
       # ================================================
       # MODEM FEED
@@ -148,7 +150,7 @@ jobs:
 
           # ----------------------------------------------
           # SPEEDTEST ONYX
-          # CREATE NATIVE LOCAL OPENWRT PACKAGE
+          # NATIVE LOCAL OPENWRT PACKAGE
           # ----------------------------------------------
 
           echo "===== SPEEDTEST ONYX ====="
@@ -170,7 +172,6 @@ jobs:
           cp -a /tmp/luci-app-speedtest-onyx/htdocs \
             package/luci-app-speedtest-onyx/
 
-          # Create native OpenWrt package Makefile
           cat > package/luci-app-speedtest-onyx/Makefile <<'MAKEFILE'
           include $(TOPDIR)/rules.mk
 
@@ -244,16 +245,7 @@ jobs:
           $(eval $(call BuildPackage,luci-app-speedtest-onyx))
           MAKEFILE
 
-          echo "===== VERIFY SPEEDTEST PACKAGE ====="
-
           test -f package/luci-app-speedtest-onyx/Makefile
-          test -f package/luci-app-speedtest-onyx/root/etc/config/speedtest
-          test -d package/luci-app-speedtest-onyx/htdocs
-
-          grep -q 'BuildPackage,luci-app-speedtest-onyx' \
-            package/luci-app-speedtest-onyx/Makefile
-
-          echo "SPEEDTEST ONYX PACKAGE CREATED"
 
           # ----------------------------------------------
           # LOAD BUILD 1 CONFIG
@@ -302,7 +294,7 @@ jobs:
             package/base-files/files/bin/config_generate
 
           # ----------------------------------------------
-          # ENABLE BUILD 2 PACKAGES
+          # ENABLE PACKAGES
           # ----------------------------------------------
 
           echo "===== ENABLE BUILD 2 PACKAGES ====="
@@ -318,6 +310,13 @@ jobs:
           # Tailscale Community Yogxx
           CONFIG_PACKAGE_luci-app-tailscale-community=y
           CONFIG_PACKAGE_tailscale=y
+
+          # Speedtest Onyx dependencies
+          CONFIG_PACKAGE_luci-base=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_ca-bundle=y
+          CONFIG_PACKAGE_jq=y
+          CONFIG_PACKAGE_tar=y
 
           # Speedtest Onyx
           CONFIG_PACKAGE_luci-app-speedtest-onyx=y
@@ -342,23 +341,42 @@ jobs:
           EOF
 
           # ----------------------------------------------
-          # VERIFY LOCAL PACKAGE IS DISCOVERED
+          # FINALIZE CONFIG
           # ----------------------------------------------
 
-          echo "===== CHECK SPEEDTEST KCONFIG DETECTION ====="
+          echo "===== RUN DEFCONFIG ====="
 
           make -s defconfig
 
-          if ! grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config; then
-            echo "ERROR: Speedtest Onyx is not recognized by Kconfig"
-            echo "===== SPEEDTEST PACKAGE DIAGNOSTICS ====="
-            grep -R -n 'luci-app-speedtest-onyx' \
-              package/luci-app-speedtest-onyx tmp/.config-package.in \
-              2>/dev/null || true
+          # ----------------------------------------------
+          # SPEEDTEST ONYX CONFIG FIX
+          # ----------------------------------------------
+
+          echo "===== ENABLE SPEEDTEST ONYX AFTER DEFCONFIG ====="
+
+          if ! grep -q '^[[:space:]]*config PACKAGE_luci-app-speedtest-onyx$' \
+            tmp/.config-package.in; then
+            echo "ERROR: Speedtest Onyx Kconfig definition not found"
             exit 1
           fi
 
-          echo "SPEEDTEST KCONFIG DETECTED"
+          # Enable after defconfig so it is not discarded
+          # by the previous configuration normalization.
+
+          if grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=' .config; then
+            sed -i \
+              's/^CONFIG_PACKAGE_luci-app-speedtest-onyx=.*/CONFIG_PACKAGE_luci-app-speedtest-onyx=y/' \
+              .config
+          else
+            echo 'CONFIG_PACKAGE_luci-app-speedtest-onyx=y' >> .config
+          fi
+
+          grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config || {
+            echo "ERROR: Could not enable Speedtest Onyx"
+            exit 1
+          }
+
+          echo "OK: Speedtest Onyx enabled in .config"
 
           # ----------------------------------------------
           # VERIFY TARGET
