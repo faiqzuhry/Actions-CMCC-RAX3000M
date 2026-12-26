@@ -19,7 +19,6 @@ env:
   SOURCE_REPO: https://github.com/tfnhui/immortalwrt-mt798x-25.12.git
   SOURCE_COMMIT: 5682ac8787f65e56a2d6555440a687535f59531b
   CONFIG_FILE: rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config
-
   MODEM_FEED: https://github.com/fildunsky/luci-app-5gmodem.git
   OPENCLASH_REPO: https://github.com/Yogxx/OpenClash.git
   OPENCLASH_TAG: v0.47.156
@@ -29,7 +28,6 @@ env:
   NETMONITOR_REPO: https://github.com/rizkikotet-dev/luci-app-netmonitor.git
   NETMONITOR_TAG: v1.0.1
   CARBON_REPO: https://github.com/mrjoechen/luci-theme-carbon.git
-
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_MAXSIZE: 5G
   MAKE_JOBS: 2
@@ -39,7 +37,6 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
-
     steps:
       - name: Checkout workflow repository
         uses: actions/checkout@v4
@@ -56,11 +53,7 @@ jobs:
             java-propose-classpath swig libpython3-dev qemu-utils \
             rename patch ccache pigz zstd p7zip-full \
             liblzma-dev libzstd-dev libtool-bin autopoint \
-            autoconf automake cmake ninja-build pkg-config \
-            u-boot-tools
-
-      - name: Clean APT cache before disk optimization
-        run: |
+            autoconf automake cmake ninja-build pkg-config u-boot-tools
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
           df -h
@@ -93,29 +86,28 @@ jobs:
 
       - name: Clone pinned ImmortalWrt source
         run: |
+          set -euxo pipefail
           git clone "$SOURCE_REPO" immortalwrt
           cd immortalwrt
           git checkout "$SOURCE_COMMIT"
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
-          echo "Pinned source:"
           git log -1 --format='%H %s'
 
       - name: Update and install standard feeds
         run: |
+          set -euxo pipefail
           cd immortalwrt
           sed -i '/^[[:space:]]*src-git[[:space:]]\+openclash[[:space:]]/d' feeds.conf.default
           rm -rf feeds/openclash package/feeds/openclash
-
           grep -q 'luci-app-5gmodem' feeds.conf.default || \
             echo "src-git modem $MODEM_FEED" >> feeds.conf.default
-
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           ./scripts/feeds install -p modem -a
 
       - name: Add requested applications
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           cd immortalwrt
           mkdir -p feeds/luci/applications
 
@@ -148,16 +140,14 @@ jobs:
 
       - name: Add Speedtest Onyx package
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           cd immortalwrt
           git clone --depth 1 "$SPEEDTEST_REPO" /tmp/luci-app-speedtest-onyx
           test -d /tmp/luci-app-speedtest-onyx/root
           test -d /tmp/luci-app-speedtest-onyx/htdocs
-
           mkdir -p package/luci-app-speedtest-onyx
           cp -a /tmp/luci-app-speedtest-onyx/root package/luci-app-speedtest-onyx/
           cp -a /tmp/luci-app-speedtest-onyx/htdocs package/luci-app-speedtest-onyx/
-
           cat > package/luci-app-speedtest-onyx/Makefile <<'EOF'
           include $(TOPDIR)/rules.mk
           PKG_NAME:=luci-app-speedtest-onyx
@@ -202,14 +192,12 @@ jobs:
 
       - name: Register custom LuCI packages
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           cd immortalwrt
           mkdir -p package/feeds/luci
           for pkg in \
-            luci-app-openclash \
-            luci-app-tinyfm \
-            luci-app-tailscale-community \
-            luci-app-netmonitor; do
+            luci-app-openclash luci-app-tinyfm \
+            luci-app-tailscale-community luci-app-netmonitor; do
             test -f "feeds/luci/applications/$pkg/Makefile"
             rm -rf "package/feeds/luci/$pkg"
             ln -s "../../../feeds/luci/applications/$pkg" "package/feeds/luci/$pkg"
@@ -221,52 +209,103 @@ jobs:
 
       - name: Configure RAX3000M NAND and packages
         run: |
-          set -euo pipefail
+          set -euxo pipefail
+          echo "===== WORKSPACE AND CONFIG CHECK ====="
+          pwd
+          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          echo "CONFIG_FILE=$CONFIG_FILE"
+          ls -la "$GITHUB_WORKSPACE/rax3000m/immortalwrt-chasey/" || true
+          CONFIG_PATH="$GITHUB_WORKSPACE/$CONFIG_FILE"
+          if [ ! -s "$CONFIG_PATH" ]; then
+            echo "::error::Config file missing or empty: $CONFIG_PATH"
+            find "$GITHUB_WORKSPACE" -maxdepth 5 -type f -name '*.config' -print
+            exit 1
+          fi
           cd immortalwrt
-          test -f "$GITHUB_WORKSPACE/$CONFIG_FILE"
-          cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+          cp "$CONFIG_PATH" .config
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y$' .config
 
-          # Set only the RAX3000M common device block to its NAND overlay.
+          echo "===== PATCH EXACT RAX3000M NAND DEVICE DEFINITIONS ====="
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          path = Path("target/linux/mediatek/image/filogic.mk")
-          source = path.read_text()
+          p = Path("target/linux/mediatek/image/filogic.mk")
+          s = p.read_text()
 
-          start = source.find("define Device/cmcc_rax3000m_common")
-          if start < 0:
-              raise SystemExit("ERROR: RAX3000M common device definition not found.")
+          def block_for(name):
+              marker = f"define Device/{name}"
+              start = s.find(marker)
+              if start < 0:
+                  raise SystemExit(f"ERROR: missing source block: {marker}")
+              m = re.search(r"(?m)^define Device/", s[start + len(marker):])
+              end = start + len(marker) + m.start() if m else len(s)
+              return start, end, s[start:end]
 
-          next_device = re.search(r"(?m)^define Device/", source[start + 1:])
-          end = start + 1 + next_device.start() if next_device else len(source)
-          block = source[start:end]
-
-          pattern = re.compile(r"(?m)^([ \t]*)DEVICE_DTS_OVERLAY[ \t]*:=.*$")
-          matches = list(pattern.finditer(block))
-          if len(matches) != 1:
-              print("RAX3000M common device block:")
-              print(block)
-              raise SystemExit("ERROR: expected exactly one overlay assignment in RAX3000M block.")
-
-          block = pattern.sub(
-              r"\g<1>DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand",
-              block,
+          # Common block is shared by model variants, but only the RAX3000M
+          # profile is selected by this build. Set its overlay to NAND only.
+          a, b, common = block_for("cmcc_rax3000m_common")
+          overlay = re.compile(r"(?m)^[ \t]*DEVICE_DTS_OVERLAY[ \t]*:=.*$")
+          if len(overlay.findall(common)) != 1:
+              raise SystemExit("ERROR: expected one overlay assignment in RAX3000M common block")
+          common = overlay.sub(
+              "  DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand",
+              common,
               count=1
           )
-          source = source[:start] + block + source[end:]
-          path.write_text(source)
+          # Clear common artifacts; the selected device adds only NAND artifacts.
+          common = re.sub(r"(?m)^[ \t]*ARTIFACTS[ \t]*:=.*$", "  ARTIFACTS :=", common)
+          common = re.sub(r"(?m)^[ \t]*ARTIFACT/[^\n]*\n", "", common)
+          s = s[:a] + common + s[b:]
 
-          print("Configured RAX3000M NAND overlay only:")
-          print(pattern.search(block).group(0))
+          # Restrict the selected RAX3000M device's boot artifacts to NAND.
+          marker = "define Device/cmcc_rax3000m\n"
+          a = s.find(marker)
+          if a < 0:
+              raise SystemExit("ERROR: selected RAX3000M device block not found")
+          m = re.search(r"(?m)^define Device/", s[a + len(marker):])
+          b = a + len(marker) + m.start() if m else len(s)
+          dev = s[a:b]
+          dev = re.sub(
+              r"(?ms)^[ \t]*ARTIFACTS \+=.*?(?=^[ \t]*ARTIFACT/nand-preloader\.bin)",
+              "  ARTIFACTS += nand-preloader.bin nand-bl31-uboot.fip\n",
+              dev,
+              count=1
+          )
+          # Retain only artifact declarations whose names identify NAND outputs.
+          dev = re.sub(
+              r"(?m)^[ \t]*ARTIFACT/[^\n]*\n",
+              lambda m: m.group(0) if "nand-" in m.group(0) else "",
+              dev
+          )
+          if "ARTIFACT/nand-preloader.bin" not in dev or "ARTIFACT/nand-bl31-uboot.fip" not in dev:
+              raise SystemExit("ERROR: NAND boot artifacts missing after device patch")
+          artifact_lines = [x for x in dev.splitlines() if "ARTIFACT" in x]
+          if any("nand-" not in x for x in artifact_lines):
+              raise SystemExit("ERROR: non-NAND artifact remains in selected RAX3000M block")
+          s = s[:a] + dev + s[b:]
+          p.write_text(s)
+
+          # Read-back verification: fail with context, not a silent grep exit.
+          s = p.read_text()
+          _, _, common = block_for("cmcc_rax3000m_common")
+          if "DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand" not in common:
+              raise SystemExit("ERROR: NAND overlay read-back verification failed")
+          a = s.find(marker)
+          m = re.search(r"(?m)^define Device/", s[a + len(marker):])
+          b = a + len(marker) + m.start() if m else len(s)
+          dev = s[a:b]
+          if "ARTIFACT/nand-preloader.bin" not in dev or "ARTIFACT/nand-bl31-uboot.fip" not in dev:
+              raise SystemExit("ERROR: NAND artifact read-back verification failed")
+          artifact_lines = [x for x in dev.splitlines() if "ARTIFACT" in x]
+          if any("nand-" not in x for x in artifact_lines):
+              raise SystemExit("ERROR: non-NAND artifact read-back check failed")
+          print("Verified NAND overlay and NAND boot artifacts for RAX3000M.")
+          print("\n".join(x for x in dev.splitlines() if "ARTIFACT" in x))
           PY
 
-          # Keep source's native DT overlay integration. Do not hand-merge DTS nodes.
-          grep -n -A4 -B2 'Device/cmcc_rax3000m_common' target/linux/mediatek/image/filogic.mk
-
-          # Remove excluded packages from the base config.
+          echo "===== CONFIGURE PACKAGES ====="
           sed -i -E '/^CONFIG_PACKAGE_[^=]*(samba4|luci-app-samba|luci-app-nikki|nikki|luci-app-bandix|bandix|luci-app-wol|luci-app-openvpn-server)[^=]*=/Id' .config
-
           cat >> .config <<'EOF'
           CONFIG_PACKAGE_luci-app-openclash=y
           CONFIG_PACKAGE_luci-app-tinyfm=y
@@ -276,13 +315,11 @@ jobs:
           CONFIG_PACKAGE_luci-app-netmonitor=y
           CONFIG_PACKAGE_luci-app-5gmodem=y
           CONFIG_PACKAGE_luci-theme-carbon=y
-
           CONFIG_PACKAGE_netdata=y
           CONFIG_PACKAGE_vnstat2=y
           CONFIG_PACKAGE_vnstati2=y
           CONFIG_PACKAGE_coreutils=y
           CONFIG_PACKAGE_coreutils-stat=y
-
           CONFIG_PACKAGE_luci-proto-qmi=y
           CONFIG_PACKAGE_luci-proto-mbim=y
           CONFIG_PACKAGE_uqmi=y
@@ -297,21 +334,19 @@ jobs:
           CONFIG_PACKAGE_kmod-usb-serial-option=y
           CONFIG_PACKAGE_kmod-usb-serial-qualcomm=y
           CONFIG_PACKAGE_kmod-usb-wdm=y
-
-          # MT7981 Conninfra platform selection: fixes apconninfra_of_ids modpost error.
           CONFIG_MTK_CONNINFRA_APSOC=y
           CONFIG_MTK_CONNINFRA_APSOC_MT7981=y
           EOF
 
-          # LAN address, conntrack and NTP defaults.
           sed -i 's/192\.168\.1\.1/192.168.2.1/g' package/base-files/files/bin/config_generate
+          mkdir -p package/base-files/files/etc
+          touch package/base-files/files/etc/sysctl.conf
           grep -q 'net.netfilter.nf_conntrack_max=65535' package/base-files/files/etc/sysctl.conf || \
             echo 'net.netfilter.nf_conntrack_max=65535' >> package/base-files/files/etc/sysctl.conf
           sed -i 's/0\.openwrt\.pool\.ntp\.org/ntp.aliyun.com/g' package/base-files/files/bin/config_generate
           sed -i 's/1\.openwrt\.pool\.ntp\.org/cn.ntp.org.cn/g' package/base-files/files/bin/config_generate
           sed -i 's/2\.openwrt\.pool\.ntp\.org/cn.pool.ntp.org/g' package/base-files/files/bin/config_generate
 
-          # Remove known problematic recursive feed links from this source snapshot.
           find package/feeds -type l \( \
             -name 'dnsdist' -o -name 'luci-app-weechat' -o \
             -name 'dnsdist-full' -o -name 'snort3' -o \
@@ -321,31 +356,29 @@ jobs:
           echo "===== MAKE DEFCONFIG ====="
           make defconfig
 
-          # Confirm target and MT7981 conninfra options survived defconfig.
+          echo "===== VERIFY TARGET ====="
           grep -q '^CONFIG_TARGET_mediatek=y$' .config
           grep -q '^CONFIG_TARGET_mediatek_filogic=y$' .config
-          grep -q '^CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"$' .config
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y$' .config
+          grep -q '^CONFIG_LINUX_6_12=y$' .config
           grep -q '^CONFIG_MTK_CONNINFRA_APSOC=y$' .config
           grep -q '^CONFIG_MTK_CONNINFRA_APSOC_MT7981=y$' .config
 
-          # Verify custom application symbols exist and are selected.
           for pkg in \
             luci-app-openclash luci-app-tinyfm luci-app-tailscale-community \
             tailscale luci-app-speedtest-onyx luci-app-netmonitor \
             luci-app-5gmodem luci-theme-carbon; do
-            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config || {
-              echo "ERROR: package not selected after defconfig: $pkg"
+            if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
+              echo "::error::Package was not selected after defconfig: $pkg"
               exit 1
-            }
+            fi
           done
 
-          # Strict exclusion checks.
           if grep -Ei '^CONFIG_PACKAGE_[^=]*(samba4|luci-app-samba|luci-app-nikki|nikki|luci-app-bandix|bandix|luci-app-wol|luci-app-openvpn-server)[^=]*=[ym]$' .config; then
-            echo "ERROR: An excluded package remains enabled."
+            echo "::error::An excluded package remains enabled"
             exit 1
           fi
 
-          # Carbon as default LuCI theme.
           mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/99-carbon-theme <<'EOF'
           #!/bin/sh
@@ -356,38 +389,17 @@ jobs:
           exit 0
           EOF
           chmod 0755 package/base-files/files/etc/uci-defaults/99-carbon-theme
+          echo "Configuration stage completed successfully."
 
       - name: Verify build configuration
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           cd immortalwrt
-          grep -q '^CONFIG_TARGET_mediatek=y$' .config
-          grep -q '^CONFIG_TARGET_mediatek_filogic=y$' .config
-          grep -q '^CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"$' .config
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y$' .config
           grep -q '^CONFIG_LINUX_6_12=y$' .config
-          grep -q '^CONFIG_MTK_CONNINFRA_APSOC=y$' .config
           grep -q '^CONFIG_MTK_CONNINFRA_APSOC_MT7981=y$' .config
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          source = Path("target/linux/mediatek/image/filogic.mk").read_text()
-          start = source.find("define Device/cmcc_rax3000m_common")
-          if start < 0:
-              raise SystemExit("RAX3000M device definition missing")
-          next_device = re.search(r"(?m)^define Device/", source[start + 1:])
-          end = start + 1 + next_device.start() if next_device else len(source)
-          block = source[start:end]
-          if not re.search(
-              r"(?m)^\\s*DEVICE_DTS_OVERLAY\\s*:=\\s*mt7981b-cmcc-rax3000m-nand\\s*$",
-              block
-          ):
-              raise SystemExit("RAX3000M is not configured with NAND overlay only")
-          print("Verified: RAX3000M NAND overlay only.")
-          PY
-          echo "===== FINAL SOURCE ====="
-          git log -1 --format='%H %s'
-          echo "===== CONFIG SUMMARY ====="
-          grep -E '^(CONFIG_TARGET_PROFILE|CONFIG_MTK_CONNINFRA|CONFIG_PACKAGE_kmod-conninfra|CONFIG_PACKAGE_kmod-mt_wifi)=' .config || true
+          grep -n 'DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand' target/linux/mediatek/image/filogic.mk
+          echo "Build target: CMCC RAX3000M NAND"
 
       - name: Enable SSH debug session
         if: ${{ github.event.inputs.ssh == 'true' }}
@@ -395,6 +407,7 @@ jobs:
 
       - name: Prepare compiler cache and download sources
         run: |
+          set -euxo pipefail
           cd immortalwrt
           mkdir -p "$CCACHE_DIR"
           ccache --max-size="$CCACHE_MAXSIZE"
@@ -410,45 +423,41 @@ jobs:
           ccache --show-stats
           make -j"$MAKE_JOBS" V=s 2>&1 | tee "$GITHUB_WORKSPACE/compile.log"
 
-      - name: Verify NAND DTB inside FIT image
+      - name: Verify NAND FIT image and collect artifacts
         run: |
           set -euo pipefail
           cd immortalwrt
-
           IMAGE="$(find bin/targets/mediatek/filogic -maxdepth 2 -type f \
-            \( -name '*rax3000m*.itb' -o -name '*cmcc*sysupgrade.itb' \) \
+            \( -name '*rax3000m*sysupgrade.itb' -o -name '*cmcc*sysupgrade.itb' \) \
             | head -n 1)"
           if [ -z "$IMAGE" ]; then
-            echo "ERROR: RAX3000M FIT image not found."
+            echo "::error::RAX3000M sysupgrade FIT image not found"
             find bin/targets/mediatek/filogic -maxdepth 2 -type f -print
             exit 1
           fi
-
           echo "FIT image: $IMAGE"
           dumpimage -l "$IMAGE"
           mkdir -p "$GITHUB_WORKSPACE/dtb-check"
           FOUND=0
-          for idx in 0 1 2 3 4 5 6 7; do
+          for idx in $(seq 0 15); do
             OUT="$GITHUB_WORKSPACE/dtb-check/image-$idx.dtb"
             if dumpimage -T flat_dt -p "$idx" -o "$OUT" "$IMAGE" >/dev/null 2>&1; then
               if dtc -I dtb -O dts "$OUT" -o "$OUT.dts" 2>/dev/null; then
                 if grep -q 'spi-nand' "$OUT.dts" && \
                    grep -q 'label = "ubi"' "$OUT.dts" && \
                    grep -q 'label = "factory"' "$OUT.dts"; then
-                  echo "NAND DTB found at FIT component index $idx"
-                  grep -n -E 'spi-nand|label = "(bl2|u-boot-env|factory|fip|ubi)"|rootdisk' "$OUT.dts"
+                  echo "NAND DTB verified at FIT component index $idx"
+                  grep -n -E 'spi-nand|label = "(bl2|u-boot-env|factory|fip|ubi)"' "$OUT.dts"
                   FOUND=1
                   break
                 fi
               fi
             fi
           done
-
           if [ "$FOUND" -ne 1 ]; then
-            echo "ERROR: FIT does not contain a verifiable RAX3000M NAND DTB."
+            echo "::error::FIT does not contain the expected RAX3000M NAND DTB"
             exit 1
           fi
-
           mkdir -p "$GITHUB_WORKSPACE/output"
           cp "$IMAGE" "$GITHUB_WORKSPACE/output/"
           cp -a bin/targets/mediatek/filogic "$GITHUB_WORKSPACE/output/filogic"
@@ -471,7 +480,7 @@ jobs:
             echo "Netmonitor: $NETMONITOR_TAG"
             echo "5G modem: fildunsky"
             echo "NAND overlay: mt7981b-cmcc-rax3000m-nand"
-            echo "Conninfra: MT7981 APSOC enabled"
+            echo "Conninfra: MT7981 APSOC"
             echo "Excluded: Samba4, Nikki, WOL, Bandix, LuCI OpenVPN Server"
             echo "Build date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
           } > "$GITHUB_WORKSPACE/output/BUILD_INFO.txt"
@@ -494,8 +503,8 @@ jobs:
             ## CMCC RAX3000M NAND
             - ImmortalWrt 25.12.4 source lineage, pinned commit
             - MTK Wi-Fi
-            - MT7981 conninfra platform config
-            - NAND DT overlay only
+            - MT7981 conninfra
+            - NAND-only overlay and boot artifacts
             - OpenClash Yogxx v0.47.156
             - 5G modem support
             - TinyFM Yogxx
