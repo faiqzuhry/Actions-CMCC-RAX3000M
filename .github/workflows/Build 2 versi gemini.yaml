@@ -1,4 +1,4 @@
-name: Build 4 RAX3000M ImmortalWrt 25.12.4 NAND Verified
+name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND Verified
 
 on:
   workflow_dispatch:
@@ -281,6 +281,11 @@ jobs:
           set -euo pipefail
           mkdir -p package/custom /tmp/custom-src
 
+          echo "===== CHECK EXTERNAL RELEASE TAGS ====="
+          git ls-remote --exit-code --tags https://github.com/Yogxx/OpenClash.git 'refs/tags/v0.47.156' 'refs/tags/v0.47.156^{}'
+          git ls-remote --exit-code --tags https://github.com/fildunsky/luci-app-5gmodem.git 'refs/tags/v4.2.32' 'refs/tags/v4.2.32^{}'
+          git ls-remote --exit-code --tags https://github.com/rizkikotet-dev/luci-app-netmonitor.git 'refs/tags/v1.0.1' 'refs/tags/v1.0.1^{}'
+
           echo "===== OPENCLASH YOGXX v0.47.156 ====="
           rm -rf feeds/luci/applications/luci-app-openclash
           git clone --depth=1 --branch v0.47.156 \
@@ -399,6 +404,12 @@ jobs:
           EOF
 
           make defconfig
+
+          echo "===== VERIFY TFNHUI INTEGRATION COMMIT ====="
+          test "$(git rev-parse HEAD)" = "5682ac8787f65e56a2d6555440a687535f59531b"
+          git log -1 --format='%H%n%s'
+          echo "Source is the tfnhui sync commit that integrates the ImmortalWrt 25.12.4 cutoff and MTK feeds."
+          echo "The displayed firmware version follows the source tree metadata; it is not cosmetically overridden."
 
           echo "===== VERIFY REQUIRED PACKAGES ====="
           REQUIRED=(
@@ -580,6 +591,7 @@ jobs:
           if [ -n "$MANIFEST" ]; then cp "$MANIFEST" "$RELEASE_DIR/"; fi
           cp .config.build4 "$RELEASE_DIR/config.buildinfo"
           git rev-parse HEAD > "$RELEASE_DIR/source-commit.txt"
+          printf '%s\n' "tfnhui sync commit 5682ac8787f65e56a2d6555440a687535f59531b (25.12.4 cutoff + MTK feeds)" > "$RELEASE_DIR/immortalwrt-source-info.txt"
           cd "$RELEASE_DIR"
           sha256sum * > sha256sums.txt
           echo "===== VERIFIED RELEASE FILES ====="
@@ -598,9 +610,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-4-${{ github.run_number }}
-          name: Build 4 RAX3000M ImmortalWrt 25.12.4 NAND Verified
+          name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND Verified
           body: |
-            ImmortalWrt source pinned to tfnhui/immortalwrt-mt798x-25.12.
+            tfnhui integration/sync commit pinned to 5682ac8787f65e56a2d6555440a687535f59531b; this commit integrates the ImmortalWrt 25.12.4 cutoff and MTK OpenWrt feeds.
             Device: CMCC RAX3000M NAND.
             The sysupgrade FIT's embedded Device Tree is extracted and checked
             for enabled SPI0, SPI NAND, the five NAND partitions, UBI rootdisk,
