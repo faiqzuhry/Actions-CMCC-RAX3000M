@@ -1,4 +1,3 @@
-
 name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND Speed
 
 on:
@@ -332,15 +331,6 @@ jobs:
           cp -a /tmp/custom-src/5gmodem/luci-app-5gmodem \
             package/custom/luci-app-5gmodem
 
-          echo "===== SPEEDTEST ONYX ====="
-          git clone --depth=1 \
-            https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
-            /tmp/custom-src/speedtest
-          test -f /tmp/custom-src/speedtest/Makefile
-          cp -a /tmp/custom-src/speedtest \
-            package/custom/luci-app-speedtest-onyx
-          rm -rf package/custom/luci-app-speedtest-onyx/.git
-
           echo "===== NETMONITOR v1.0.1 ====="
           git clone --depth=1 --branch v1.0.1 \
             https://github.com/rizkikotet-dev/luci-app-netmonitor.git \
@@ -380,7 +370,6 @@ jobs:
             luci-app-openclash \
             luci-app-tinyfm \
             luci-app-tailscale-community \
-            luci-app-speedtest-onyx \
             luci-app-netmonitor \
             luci-theme-carbon \
             luci-app-5gmodem
@@ -451,7 +440,6 @@ jobs:
           CONFIG_PACKAGE_luci-app-tinyfm=y
           CONFIG_PACKAGE_luci-app-tailscale-community=y
           CONFIG_PACKAGE_tailscale=y
-          CONFIG_PACKAGE_luci-app-speedtest-onyx=y
           CONFIG_PACKAGE_luci-app-netmonitor=y
           CONFIG_PACKAGE_luci-theme-carbon=y
           CONFIG_PACKAGE_luci-app-5gmodem=y
@@ -503,7 +491,6 @@ jobs:
             CONFIG_MTK_CONNINFRA_APSOC_MT7981=y
             CONFIG_PACKAGE_luci-app-openclash=y
             CONFIG_PACKAGE_luci-app-5gmodem=y
-            CONFIG_PACKAGE_luci-app-speedtest-onyx=y
             CONFIG_PACKAGE_luci-app-netmonitor=y
             CONFIG_PACKAGE_luci-theme-carbon=y
           )
@@ -793,8 +780,9 @@ jobs:
             The sysupgrade FIT embedded Device Tree is checked for
             SPI NAND and the expected NAND partition labels.
             Included: MTK Wi-Fi, OpenClash Yogxx v0.47.156, TinyFM,
-            Tailscale Community, Fildunsky 5G Modem, Speedtest Onyx,
-            Netmonitor and Carbon theme.
-            Excluded: Nikki, WOL, Samba4, Bandix and LuCI OpenVPN Server.
+            Tailscale Community, Fildunsky 5G Modem, Netmonitor
+            and Carbon theme.
+            Excluded: Speedtest Onyx, Nikki, WOL, Samba4, Bandix
+            and LuCI OpenVPN Server.
           files: release/*
           generate_release_notes: true
