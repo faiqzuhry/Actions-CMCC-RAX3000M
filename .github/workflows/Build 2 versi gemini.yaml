@@ -279,7 +279,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p package/custom /tmp/custom-src
+          mkdir -p /tmp/custom-src
 
           echo "===== CHECK EXTERNAL RELEASE TAGS ====="
           git ls-remote --exit-code --tags https://github.com/Yogxx/OpenClash.git 'refs/tags/v0.47.156' 'refs/tags/v0.47.156^{}'
@@ -291,45 +291,45 @@ jobs:
           git clone --depth=1 --branch v0.47.156 \
             https://github.com/Yogxx/OpenClash.git /tmp/custom-src/openclash
           test -f /tmp/custom-src/openclash/luci-app-openclash/Makefile
-          cp -a /tmp/custom-src/openclash/luci-app-openclash package/custom/
+          cp -a /tmp/custom-src/openclash/luci-app-openclash package/
 
           echo "===== TINYFM YOGXX ====="
           git clone --depth=1 https://github.com/Yogxx/tinyfm-snapshot.git \
             /tmp/custom-src/tinyfm
           test -f /tmp/custom-src/tinyfm/luci-app-tinyfm/Makefile
-          cp -a /tmp/custom-src/tinyfm/luci-app-tinyfm package/custom/
+          cp -a /tmp/custom-src/tinyfm/luci-app-tinyfm package/
 
           echo "===== 5G MODEM FILDUNSKY v4.2.32 ====="
           git clone --depth=1 --branch v4.2.32 \
             https://github.com/fildunsky/luci-app-5gmodem.git /tmp/custom-src/5gmodem
           test -f /tmp/custom-src/5gmodem/luci-app-5gmodem/Makefile
-          cp -a /tmp/custom-src/5gmodem/luci-app-5gmodem package/custom/
+          cp -a /tmp/custom-src/5gmodem/luci-app-5gmodem package/
 
           echo "===== SPEEDTEST ONYX ====="
           git clone --depth=1 \
             https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
             /tmp/custom-src/speedtest
           test -f /tmp/custom-src/speedtest/Makefile
-          mkdir -p package/custom/luci-app-speedtest-onyx
-          cp -a /tmp/custom-src/speedtest/. package/custom/luci-app-speedtest-onyx/
-          rm -rf package/custom/luci-app-speedtest-onyx/.git
+          mkdir -p package/luci-app-speedtest-onyx
+          cp -a /tmp/custom-src/speedtest/. package/luci-app-speedtest-onyx/
+          rm -rf package/luci-app-speedtest-onyx/.git
 
           echo "===== NETMONITOR v1.0.1 ====="
           git clone --depth=1 --branch v1.0.1 \
             https://github.com/rizkikotet-dev/luci-app-netmonitor.git \
             /tmp/custom-src/netmonitor
           test -f /tmp/custom-src/netmonitor/Makefile
-          mkdir -p package/custom/luci-app-netmonitor
-          cp -a /tmp/custom-src/netmonitor/. package/custom/luci-app-netmonitor/
-          rm -rf package/custom/luci-app-netmonitor/.git
+          mkdir -p package/luci-app-netmonitor
+          cp -a /tmp/custom-src/netmonitor/. package/luci-app-netmonitor/
+          rm -rf package/luci-app-netmonitor/.git
 
           echo "===== CARBON THEME ====="
           git clone --depth=1 https://github.com/mrjoechen/luci-theme-carbon.git \
             /tmp/custom-src/carbon
           test -f /tmp/custom-src/carbon/Makefile
-          mkdir -p package/custom/luci-theme-carbon
-          cp -a /tmp/custom-src/carbon/. package/custom/luci-theme-carbon/
-          rm -rf package/custom/luci-theme-carbon/.git
+          mkdir -p package/luci-theme-carbon
+          cp -a /tmp/custom-src/carbon/. package/luci-theme-carbon/
+          rm -rf package/luci-theme-carbon/.git
 
           echo "===== TAILSCALE COMMUNITY YOGXX ====="
           git clone --depth=1 \
@@ -343,7 +343,17 @@ jobs:
           rm -rf feeds/luci/applications/luci-app-tailscale-community/.git
 
           echo "===== CUSTOM PACKAGE MAKEFILES ====="
-          find package/custom -maxdepth 2 -name Makefile -print
+          echo "===== VERIFY CUSTOM PACKAGE LOCATIONS ====="
+          for pkg in luci-app-openclash luci-app-tinyfm luci-app-5gmodem \
+                     luci-app-speedtest-onyx luci-app-netmonitor luci-theme-carbon; do
+            test -f "package/$pkg/Makefile" || {
+              echo "ERROR: package/$pkg/Makefile not found"
+              exit 1
+            }
+            echo "FOUND package/$pkg/Makefile"
+          done
+          grep -q '^PKG_NAME:=luci-app-speedtest-onyx$' \
+            package/luci-app-speedtest-onyx/Makefile
           test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
 
       - name: Configure RAX3000M and packages
