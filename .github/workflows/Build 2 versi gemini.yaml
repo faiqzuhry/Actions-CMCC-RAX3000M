@@ -1,4 +1,4 @@
-name: Build RAX3000M NAND ImmortalWrt 25.12 (OpenWrt 25.12.4 base
+name: Build RAX3000M NAND ImmortalWrt 25.12 (OpenWrt 25.12.4 base)
 
 on:
   workflow_dispatch:
@@ -125,11 +125,23 @@ jobs:
           if "DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand" not in block:
               raise SystemExit("Failed to select RAX3000M NAND overlay")
 
-          if "emmc" in block:
-              raise SystemExit("eMMC overlay still present in RAX3000M block")
+          overlay_lines = [
+              line.strip()
+              for line in block.splitlines()
+              if "DEVICE_DTS_OVERLAY" in line
+          ]
+
+          if any("emmc" in line.lower() for line in overlay_lines):
+              raise SystemExit(
+                  "eMMC still selected in RAX3000M overlay: "
+                  + "; ".join(overlay_lines)
+              )
 
           p.write_text(s[:m.start()] + block + s[m.end():])
           print("RAX3000M NAND overlay selected.")
+          print("Overlay lines:")
+          for line in overlay_lines:
+              print("  " + line)
           PY
 
           echo "===== NAND DTS ASSERTIONS ====="
