@@ -1,4 +1,4 @@
-name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND Speed
+name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND Speed 
 
 on:
   workflow_dispatch:
@@ -31,7 +31,7 @@ jobs:
             python3 python3-setuptools python3-dev python3-pip \
             python3-yaml rsync swig unzip zlib1g-dev file wget curl \
             ccache xsltproc device-tree-compiler u-boot-tools \
-            libelf-dev libxml-parser-perl rename time fdt-tools
+            libelf-dev libxml-parser-perl rename time
 
       - name: Clean APT cache before disk optimization
         run: |
@@ -301,7 +301,6 @@ jobs:
           mkdir -p /tmp/custom-src package/custom
 
           echo "===== CHECK EXTERNAL RELEASE TAGS ====="
-          # OpenClash official
           git ls-remote --exit-code --tags https://github.com/vernesong/OpenClash.git 'refs/tags/v0.47.156' 'refs/tags/v0.47.156^{}' || true
           git ls-remote --exit-code --tags https://github.com/fildunsky/luci-app-5gmodem.git 'refs/tags/v4.2.32' 'refs/tags/v4.2.32^{}' || true
           git ls-remote --exit-code --tags https://github.com/rizkikotet-dev/luci-app-netmonitor.git 'refs/tags/v1.0.1' 'refs/tags/v1.0.1^{}' || true
