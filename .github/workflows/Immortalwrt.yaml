@@ -1,5 +1,5 @@
 
-name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND Fixed
+name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND Speed
 
 on:
   workflow_dispatch:
