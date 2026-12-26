@@ -145,10 +145,10 @@ jobs:
           git clone --depth 1 "$SPEEDTEST_REPO" /tmp/luci-app-speedtest-onyx
           test -d /tmp/luci-app-speedtest-onyx/root
           test -d /tmp/luci-app-speedtest-onyx/htdocs
-          mkdir -p package/luci-app-speedtest-onyx
-          cp -a /tmp/luci-app-speedtest-onyx/root package/luci-app-speedtest-onyx/
-          cp -a /tmp/luci-app-speedtest-onyx/htdocs package/luci-app-speedtest-onyx/
-          cat > package/luci-app-speedtest-onyx/Makefile <<'EOF'
+          mkdir -p package/custom/luci-app-speedtest-onyx
+          cp -a /tmp/luci-app-speedtest-onyx/root package/custom/luci-app-speedtest-onyx/
+          cp -a /tmp/luci-app-speedtest-onyx/htdocs package/custom/luci-app-speedtest-onyx/
+          cat > package/custom/luci-app-speedtest-onyx/Makefile <<'EOF'
           include $(TOPDIR)/rules.mk
           PKG_NAME:=luci-app-speedtest-onyx
           PKG_VERSION:=1.6
@@ -190,6 +190,20 @@ jobs:
           $(eval $(call BuildPackage,luci-app-speedtest-onyx))
           EOF
 
+      - name: Register custom Speedtest feed
+        run: |
+          set -euxo pipefail
+          cd immortalwrt
+          test -f package/custom/luci-app-speedtest-onyx/Makefile
+          grep -q '^src-link custom ./package/custom$' feeds.conf.default || \
+            echo 'src-link custom ./package/custom' >> feeds.conf.default
+          ./scripts/feeds update custom
+          ./scripts/feeds install -p custom luci-app-speedtest-onyx
+          test -e package/feeds/custom/luci-app-speedtest-onyx
+          test -f package/feeds/custom/luci-app-speedtest-onyx/Makefile
+          grep -q '^PKG_NAME:=luci-app-speedtest-onyx$' package/feeds/custom/luci-app-speedtest-onyx/Makefile
+          echo "Speedtest Onyx registered in custom feed."
+
       - name: Register custom LuCI packages
         run: |
           set -euxo pipefail
@@ -203,7 +217,7 @@ jobs:
             ln -s "../../../feeds/luci/applications/$pkg" "package/feeds/luci/$pkg"
             test -f "package/feeds/luci/$pkg/Makefile"
           done
-          test -f package/luci-app-speedtest-onyx/Makefile
+          test -f package/feeds/custom/luci-app-speedtest-onyx/Makefile
           test ! -e feeds/openclash
           test ! -e package/feeds/openclash/luci-app-openclash
 
@@ -369,6 +383,18 @@ jobs:
 
           echo "===== MAKE DEFCONFIG ====="
           make defconfig
+
+          echo "===== VERIFY SPEEDTEST PACKAGE REGISTRATION ====="
+          if ! grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config; then
+            echo "::error::Speedtest Onyx was not selected by Kconfig after custom-feed registration"
+            echo "===== FEED LINK ====="
+            ls -la package/feeds/custom/ || true
+            echo "===== PACKAGE MAKEFILE ====="
+            sed -n '1,180p' package/feeds/custom/luci-app-speedtest-onyx/Makefile || true
+            echo "===== KCONFIG SYMBOL SEARCH ====="
+            grep -R -n -E 'luci-app-speedtest-onyx|speedtest-onyx' tmp/.config-package.in package/feeds/custom/luci-app-speedtest-onyx 2>/dev/null || true
+            exit 1
+          fi
 
           echo "===== VERIFY TARGET ====="
           grep -q '^CONFIG_TARGET_mediatek=y$' .config
