@@ -1,4 +1,4 @@
-name: Build 4 RAX3000M ImmortalWrt 25.12.4 NAND Fixed
+name: DIAGNOSTIC RAX3000M NAND Speedtest Kconfig
 
 on:
   workflow_dispatch:
@@ -36,7 +36,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 90
     steps:
       - name: Checkout workflow repository
         uses: actions/checkout@v4
@@ -377,208 +377,65 @@ jobs:
           \) -print -delete
 
           echo "===== MAKE DEFCONFIG ====="
-          make defconfig
+          make defconfig 2>&1 | tee "$GITHUB_WORKSPACE/defconfig.log"
 
-          echo "===== VERIFY SPEEDTEST PACKAGE REGISTRATION ====="
-          if ! grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config; then
-            echo "::error::Speedtest Onyx was not selected by Kconfig as a local package"
-            echo "===== LOCAL PACKAGE DIRECTORY ====="
-            find package/luci-app-speedtest-onyx -maxdepth 3 -type f -print || true
-            echo "===== PACKAGE MAKEFILE ====="
-            sed -n '1,180p' package/luci-app-speedtest-onyx/Makefile || true
-            echo "===== KCONFIG SYMBOL SEARCH ====="
-            grep -R -n -E 'luci-app-speedtest-onyx|speedtest-onyx' tmp/.config-package.in package/luci-app-speedtest-onyx 2>/dev/null || true
-            exit 1
-          fi
-
-          echo "===== VERIFY TARGET ====="
-          grep -q '^CONFIG_TARGET_mediatek=y$' .config
-          grep -q '^CONFIG_TARGET_mediatek_filogic=y$' .config
-          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y$' .config
-          grep -q '^CONFIG_TARGET_PROFILE="DEVICE_cmcc_rax3000m"$' .config
-          grep -q '^CONFIG_LINUX_6_12=y$' .config
-          grep -q '^CONFIG_PACKAGE_kmod-conninfra=y$' .config
-          grep -q '^CONFIG_PACKAGE_kmod-mt_wifi=y$' .config
-          grep -q '^CONFIG_MTK_CONNINFRA_APSOC=y$' .config
-          grep -q '^CONFIG_MTK_CONNINFRA_APSOC_MT7981=y$' .config
-          grep -q '^CONFIG_MTK_CHIP_MT7981=y$' .config
-
-          for pkg in \
-            luci-app-openclash luci-app-tinyfm luci-app-tailscale-community \
-            tailscale luci-app-speedtest-onyx luci-app-netmonitor \
-            luci-app-5gmodem luci-theme-carbon; do
-            if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
-              echo "::error::Package was not selected after defconfig: $pkg"
-              exit 1
-            fi
-          done
-
-          if grep -Ei '^CONFIG_PACKAGE_[^=]*(samba4|luci-app-samba|luci-app-nikki|nikki|luci-app-bandix|bandix|luci-app-wol|luci-app-openvpn-server)[^=]*=[ym]$' .config; then
-            echo "::error::An excluded package remains enabled"
-            exit 1
-          fi
-
-          mkdir -p package/base-files/files/etc/uci-defaults
-          cat > package/base-files/files/etc/uci-defaults/99-carbon-theme <<'EOF'
-          #!/bin/sh
-          uci -q set luci.main=main
-          uci -q set luci.main.theme='carbon'
-          uci -q set luci.main.mediaurlbase='/luci-static/carbon'
-          uci -q commit luci
-          exit 0
-          EOF
-          chmod 0755 package/base-files/files/etc/uci-defaults/99-carbon-theme
-          echo "Configuration stage completed successfully."
-
-      - name: Verify build configuration
-        run: |
-          set -euxo pipefail
-          cd immortalwrt
-          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y$' .config
-          grep -q '^CONFIG_LINUX_6_12=y$' .config
-          grep -q '^CONFIG_PACKAGE_kmod-conninfra=y$' .config
-          grep -q '^CONFIG_PACKAGE_kmod-mt_wifi=y$' .config
-          grep -q '^CONFIG_MTK_CONNINFRA_APSOC=y$' .config
-          grep -q '^CONFIG_MTK_CONNINFRA_APSOC_MT7981=y$' .config
-          grep -q '^CONFIG_MTK_CHIP_MT7981=y$' .config
-          grep -n 'DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand' target/linux/mediatek/image/filogic.mk
-          echo "Build target: CMCC RAX3000M NAND"
-
-      - name: Enable SSH debug session
-        if: ${{ github.event.inputs.ssh == 'true' }}
-        uses: mxschmitt/action-tmate@v3
-
-      - name: Prepare compiler cache and download sources
-        run: |
-          set -euxo pipefail
-          cd immortalwrt
-          mkdir -p "$CCACHE_DIR"
-          ccache --max-size="$CCACHE_MAXSIZE"
-          ccache --show-stats
-          make download -j"$(nproc)"
-          echo "===== PRE-COMPILE MT7981 CONNINFRA ====="
-          make package/mtk/drivers/conninfra/compile V=s 2>&1 | tee "$GITHUB_WORKSPACE/conninfra-precheck.log"
-
-      - name: Compile firmware
-        run: |
-          set -o pipefail
-          cd immortalwrt
-          echo "CPU threads available: $(nproc)"
-          echo "Compile jobs: $MAKE_JOBS"
-          ccache --show-stats
-          make -j"$MAKE_JOBS" V=s 2>&1 | tee "$GITHUB_WORKSPACE/compile.log"
-
-      - name: Verify NAND FIT image and collect artifacts
-        run: |
-          set -euo pipefail
-          cd immortalwrt
-          IMAGE="$(find bin/targets/mediatek/filogic -maxdepth 2 -type f \
-            \( -name '*rax3000m*sysupgrade.itb' \) \
-            | head -n 1)"
-          if [ -z "$IMAGE" ]; then
-            echo "::error::RAX3000M sysupgrade FIT image not found"
-            find bin/targets/mediatek/filogic -maxdepth 2 -type f -print
-            exit 1
-          fi
-          echo "FIT image: $IMAGE"
-          dumpimage -l "$IMAGE"
-          mkdir -p "$GITHUB_WORKSPACE/dtb-check"
-          FOUND=0
-          for idx in $(seq 0 15); do
-            OUT="$GITHUB_WORKSPACE/dtb-check/image-$idx.dtb"
-            if dumpimage -T flat_dt -p "$idx" -o "$OUT" "$IMAGE" >/dev/null 2>&1; then
-              if dtc -I dtb -O dts "$OUT" -o "$OUT.dts" 2>/dev/null; then
-                if grep -q 'spi-nand' "$OUT.dts" && \
-                   grep -q 'label = "bl2"' "$OUT.dts" && \
-                   grep -q 'label = "u-boot-env"' "$OUT.dts" && \
-                   grep -q 'label = "factory"' "$OUT.dts" && \
-                   grep -q 'label = "fip"' "$OUT.dts" && \
-                   grep -q 'label = "ubi"' "$OUT.dts"; then
-                  echo "NAND DTB verified at FIT component index $idx"
-                  grep -n -E 'spi-nand|label = "(bl2|u-boot-env|factory|fip|ubi)"' "$OUT.dts"
-                  FOUND=1
-                  break
-                fi
-              fi
-            fi
-          done
-          if [ "$FOUND" -ne 1 ]; then
-            echo "::error::FIT does not contain the expected RAX3000M NAND DTB"
-            exit 1
-          fi
-          mkdir -p "$GITHUB_WORKSPACE/output"
-          cp "$IMAGE" "$GITHUB_WORKSPACE/output/"
-          TARGET_DIR="bin/targets/mediatek/filogic"
-          find "$TARGET_DIR" -maxdepth 1 -type f \
-            \( -name '*rax3000m-nand-preloader.bin' \
-               -o -name '*rax3000m-nand-bl31-uboot.fip' \
-               -o -name '*rax3000m.manifest' \
-               -o -name '*rax3000m.config' \
-               -o -name '*rax3000m.buildinfo' \) \
-            -exec cp -v '{}' "$GITHUB_WORKSPACE/output/" \;
-          echo "===== FINAL NAND-ONLY OUTPUT ====="
-          find "$GITHUB_WORKSPACE/output" -maxdepth 1 -type f -printf '%f\n' | sort
-          if find "$GITHUB_WORKSPACE/output" -maxdepth 1 -type f | grep -Ei 'emmc|gpt'; then
-            echo "::error::An eMMC artifact was included in the NAND output"
-            exit 1
-          fi
-
-      - name: Generate build information
-        run: |
-          cd immortalwrt
+          echo "===== CAPTURE KCONFIG SYMBOL AND DEPENDENCIES ====="
           {
-            echo "Device: CMCC RAX3000M NAND"
-            echo "Source: $SOURCE_REPO"
-            echo "Source commit: $(git rev-parse HEAD)"
-            echo "Kernel: 6.12"
-            echo "LAN IP: 192.168.2.1"
-            echo "Conntrack max: 65535"
-            echo "Theme: Carbon"
-            echo "OpenClash: Yogxx $OPENCLASH_TAG"
-            echo "TinyFM: Yogxx"
-            echo "Tailscale: Yogxx Community"
-            echo "Speedtest: Onyx"
-            echo "Netmonitor: $NETMONITOR_TAG"
-            echo "5G modem: fildunsky"
-            echo "NAND overlay: mt7981b-cmcc-rax3000m-nand"
-            echo "Conninfra: MT7981 APSOC"
-            echo "Excluded: Samba4, Nikki, WOL, Bandix, LuCI OpenVPN Server"
-            echo "Build date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-          } > "$GITHUB_WORKSPACE/output/BUILD_INFO.txt"
+            echo "===== SOURCE ====="
+            git rev-parse HEAD
+            echo "===== SPEEDTEST PACKAGE FILES ====="
+            find package/luci-app-speedtest-onyx -maxdepth 6 -type f -print | sort
+            echo "===== SPEEDTEST KCONFIG STANZA ====="
+            line="$(grep -n -m1 'config PACKAGE_luci-app-speedtest-onyx' tmp/.config-package.in | cut -d: -f1 || true)"
+            if [ -n "$line" ]; then
+              sed -n "${line},$((line + 35))p" tmp/.config-package.in
+            else
+              echo "KCONFIG SYMBOL NOT FOUND"
+            fi
+            echo "===== RELATED KCONFIG REFERENCES ====="
+            grep -R -n -E 'luci-app-speedtest-onyx|PACKAGE_luci-base|PACKAGE_curl|PACKAGE_ca-bundle|PACKAGE_jq|PACKAGE_tar' \
+              tmp/.config-package.in package/luci-app-speedtest-onyx/Makefile 2>/dev/null | head -n 250 || true
+            echo "===== PACKAGE CONFIG AFTER DEFCONFIG ====="
+            grep -E '^(CONFIG_PACKAGE_(luci-app-speedtest-onyx|luci-base|curl|ca-bundle|jq|tar)=|# CONFIG_PACKAGE_(luci-app-speedtest-onyx|luci-base|curl|ca-bundle|jq|tar) is not set)' .config || true
+            echo "===== TARGET CONFIG ====="
+            grep -E '^(CONFIG_TARGET_mediatek|CONFIG_TARGET_PROFILE|CONFIG_LINUX_6_12|CONFIG_MTK_CONNINFRA_APSOC|CONFIG_MTK_CONNINFRA_APSOC_MT7981)=' .config || true
+            echo "===== PACKAGE METADATA ====="
+            ./scripts/metadata.pl package_mk info 2>&1 | grep -A12 -B3 -i 'luci-app-speedtest-onyx' || true
+          } | tee "$GITHUB_WORKSPACE/speedtest-kconfig-diagnostic.txt"
 
-      - name: Upload build artifacts
+          echo "===== FORCE PACKAGE SYMBOL AFTER DEFCONFIG (DIAGNOSTIC ONLY) ====="
+          ./scripts/config --file .config --enable PACKAGE_luci-app-speedtest-onyx || true
+          grep -n 'CONFIG_PACKAGE_luci-app-speedtest-onyx' .config || true
+
+          echo "===== CHECK PACKAGE BUILD TARGET WITHOUT COMPILING ====="
+          set +e
+          make -n package/luci-app-speedtest-onyx/compile > "$GITHUB_WORKSPACE/speedtest-package-dry-run.log" 2>&1
+          target_rc=$?
+          set -e
+          echo "$target_rc" > "$GITHUB_WORKSPACE/speedtest-package-dry-run.exitcode"
+          tail -n 80 "$GITHUB_WORKSPACE/speedtest-package-dry-run.log" || true
+
+          echo "===== FINAL DIAGNOSTIC STATUS ====="
+          {
+            echo "make defconfig completed"
+            echo "package dry-run exit code: $target_rc"
+            echo "This workflow intentionally does NOT compile packages or build a firmware image."
+          } | tee "$GITHUB_WORKSPACE/DIAGNOSTIC-RESULT.txt"
+
+          # Always finish the diagnostic job so its log artifact can be inspected.
+          exit 0
+
+      - name: Upload diagnostic logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ImmortalWrt-25.12.4-RAX3000M-NAND-Build4-Fixed
-          path: output/*
-          if-no-files-found: error
-          compression-level: 0
+          name: rax3000m-speedtest-kconfig-diagnostic
+          path: |
+            defconfig.log
+            speedtest-kconfig-diagnostic.txt
+            speedtest-package-dry-run.log
+            speedtest-package-dry-run.exitcode
+            DIAGNOSTIC-RESULT.txt
+          if-no-files-found: warn
+          retention-days: 7
 
-      - name: Publish Build 4 release
-        if: success()
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: RAX3000M-Build4-NAND-${{ github.run_number }}
-          name: ImmortalWrt 25.12.4 lineage - RAX3000M NAND Build 4
-          body: |
-            ## CMCC RAX3000M NAND
-            - ImmortalWrt 25.12.4 source lineage, pinned commit
-            - MTK Wi-Fi
-            - MT7981 conninfra
-            - NAND-only overlay and boot artifacts
-            - OpenClash Yogxx v0.47.156
-            - 5G modem support
-            - TinyFM Yogxx
-            - Tailscale Community
-            - Speedtest Onyx
-            - Netmonitor v1.0.1
-            - Carbon theme
-            - Samba4, Nikki, WOL, Bandix and LuCI OpenVPN Server excluded
-            - LAN: 192.168.2.1
-            - Conntrack max: 65535
-          files: |
-            output/*
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
