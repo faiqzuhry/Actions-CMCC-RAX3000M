@@ -331,11 +331,52 @@ jobs:
             https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
             /tmp/custom-src/speedtest
           test -f /tmp/custom-src/speedtest/Makefile
-          grep -q '^PKG_NAME:=luci-app-speedtest-onyx$' \
-            /tmp/custom-src/speedtest/Makefile
+          test -d /tmp/custom-src/speedtest/root
+          test -d /tmp/custom-src/speedtest/htdocs
           rm -rf package/luci-app-speedtest-onyx
-          cp -a /tmp/custom-src/speedtest package/luci-app-speedtest-onyx
-          rm -rf package/luci-app-speedtest-onyx/.git
+          mkdir -p package/luci-app-speedtest-onyx
+          cp -a /tmp/custom-src/speedtest/root package/luci-app-speedtest-onyx/
+          cp -a /tmp/custom-src/speedtest/htdocs package/luci-app-speedtest-onyx/
+          cp /tmp/custom-src/speedtest/README.md package/luci-app-speedtest-onyx/README.upstream.md
+
+          # Upstream repository currently provides deployment files, but its
+          # Makefile does not expose the exact OpenWrt package symbol required
+          # by this workflow. Provide a small Buildroot wrapper with the exact
+          # CONFIG_PACKAGE_luci-app-speedtest-onyx symbol.
+          cat > package/luci-app-speedtest-onyx/Makefile <<'EOF'
+          include $(TOPDIR)/rules.mk
+
+          PKG_NAME:=luci-app-speedtest-onyx
+          PKG_VERSION:=1.6
+          PKG_RELEASE:=2
+          PKG_LICENSE:=Apache-2.0
+          PKGARCH:=all
+
+          include $(INCLUDE_DIR)/package.mk
+
+          define Package/luci-app-speedtest-onyx
+            SECTION:=luci
+            CATEGORY:=LuCI
+            SUBMENU:=3. Applications
+            TITLE:=Ookla Speedtest Onyx LuCI Dashboard
+            DEPENDS:=+luci-base +rpcd +curl +ca-bundle +jq
+          endef
+
+          define Package/luci-app-speedtest-onyx/description
+            Speedtest.net Onyx dashboard and background test runner for LuCI.
+          endef
+
+          define Build/Compile
+          endef
+
+          define Package/luci-app-speedtest-onyx/install
+            $(CP) ./root/* $(1)/
+            $(INSTALL_DIR) $(1)/www
+            $(CP) ./htdocs/* $(1)/www/
+          endef
+
+          $(eval $(call BuildPackage,luci-app-speedtest-onyx))
+          EOF
 
           echo "===== NETMONITOR v1.0.1 ====="
           git clone --depth=1 --branch v1.0.1 \
@@ -448,6 +489,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
           git log -1 --format='%H%n%s'
           printf '%s\n' "Source is tfnhui sync commit for ImmortalWrt 25.12.4 cutoff plus MTK feeds."
+
+          echo "===== SPEEDTEST CONFIG DIAGNOSTIC ====="
+          grep -E '^(CONFIG_PACKAGE_luci-app-speedtest-onyx=|# CONFIG_PACKAGE_luci-app-speedtest-onyx is not set)' .config || true
+          grep -n -A8 -B3 'define Package/luci-app-speedtest-onyx' package/luci-app-speedtest-onyx/Makefile
 
           echo "===== VERIFY REQUIRED PACKAGES ====="
           REQUIRED=(
