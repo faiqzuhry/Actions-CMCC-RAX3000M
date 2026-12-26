@@ -290,98 +290,94 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Add custom LuCI packages through a local feed
+      - name: Add custom packages directly to the OpenWrt package tree
         working-directory: immortalwrt
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /tmp/custom-src package/custom
+          mkdir -p /tmp/custom-src package
 
           echo "===== CHECK EXTERNAL RELEASE TAGS ====="
-          git ls-remote --exit-code --tags https://github.com/Yogxx/OpenClash.git 'refs/tags/v0.47.156' 'refs/tags/v0.47.156^{}'
-          git ls-remote --exit-code --tags https://github.com/fildunsky/luci-app-5gmodem.git 'refs/tags/v4.2.32' 'refs/tags/v4.2.32^{}'
-          git ls-remote --exit-code --tags https://github.com/rizkikotet-dev/luci-app-netmonitor.git 'refs/tags/v1.0.1' 'refs/tags/v1.0.1^{}'
+          git ls-remote --exit-code --tags https://github.com/Yogxx/OpenClash.git 'refs/tags/v0.47.156'
+          git ls-remote --exit-code --tags https://github.com/fildunsky/luci-app-5gmodem.git 'refs/tags/v4.2.32'
+          git ls-remote --exit-code --tags https://github.com/rizkikotet-dev/luci-app-netmonitor.git 'refs/tags/v1.0.1'
 
           echo "===== OPENCLASH YOGXX v0.47.156 ====="
-          rm -rf feeds/luci/applications/luci-app-openclash
+          rm -rf feeds/luci/applications/luci-app-openclash package/luci-app-openclash
           git clone --depth=1 --branch v0.47.156 \
             https://github.com/Yogxx/OpenClash.git /tmp/custom-src/openclash
           test -f /tmp/custom-src/openclash/luci-app-openclash/Makefile
           cp -a /tmp/custom-src/openclash/luci-app-openclash \
-            package/custom/luci-app-openclash
+            package/luci-app-openclash
 
           echo "===== TINYFM YOGXX ====="
           git clone --depth=1 https://github.com/Yogxx/tinyfm-snapshot.git \
             /tmp/custom-src/tinyfm
           test -f /tmp/custom-src/tinyfm/luci-app-tinyfm/Makefile
+          rm -rf package/luci-app-tinyfm
           cp -a /tmp/custom-src/tinyfm/luci-app-tinyfm \
-            package/custom/luci-app-tinyfm
+            package/luci-app-tinyfm
 
           echo "===== 5G MODEM FILDUNSKY v4.2.32 ====="
           git clone --depth=1 --branch v4.2.32 \
             https://github.com/fildunsky/luci-app-5gmodem.git /tmp/custom-src/5gmodem
           test -f /tmp/custom-src/5gmodem/luci-app-5gmodem/Makefile
+          rm -rf package/luci-app-5gmodem
           cp -a /tmp/custom-src/5gmodem/luci-app-5gmodem \
-            package/custom/luci-app-5gmodem
+            package/luci-app-5gmodem
 
-          echo "===== SPEEDTEST ONYX v1.6-r2 ====="
+          echo "===== SPEEDTEST ONYX ====="
           git clone --depth=1 \
             https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
             /tmp/custom-src/speedtest
           test -f /tmp/custom-src/speedtest/Makefile
           grep -q '^PKG_NAME:=luci-app-speedtest-onyx$' \
             /tmp/custom-src/speedtest/Makefile
-          cp -a /tmp/custom-src/speedtest \
-            package/custom/luci-app-speedtest-onyx
-          rm -rf package/custom/luci-app-speedtest-onyx/.git
+          rm -rf package/luci-app-speedtest-onyx
+          cp -a /tmp/custom-src/speedtest package/luci-app-speedtest-onyx
+          rm -rf package/luci-app-speedtest-onyx/.git
 
           echo "===== NETMONITOR v1.0.1 ====="
           git clone --depth=1 --branch v1.0.1 \
             https://github.com/rizkikotet-dev/luci-app-netmonitor.git \
             /tmp/custom-src/netmonitor
           test -f /tmp/custom-src/netmonitor/Makefile
-          cp -a /tmp/custom-src/netmonitor \
-            package/custom/luci-app-netmonitor
-          rm -rf package/custom/luci-app-netmonitor/.git
+          rm -rf package/luci-app-netmonitor
+          cp -a /tmp/custom-src/netmonitor package/luci-app-netmonitor
+          rm -rf package/luci-app-netmonitor/.git
 
           echo "===== CARBON THEME ====="
           git clone --depth=1 https://github.com/mrjoechen/luci-theme-carbon.git \
             /tmp/custom-src/carbon
           test -f /tmp/custom-src/carbon/Makefile
-          cp -a /tmp/custom-src/carbon \
-            package/custom/luci-theme-carbon
-          rm -rf package/custom/luci-theme-carbon/.git
+          rm -rf package/luci-theme-carbon
+          cp -a /tmp/custom-src/carbon package/luci-theme-carbon
+          rm -rf package/luci-theme-carbon/.git
 
           echo "===== TAILSCALE COMMUNITY YOGXX ====="
           git clone --depth=1 \
             https://github.com/Yogxx/luci-app-tailscale-community.git \
             /tmp/custom-src/tailscale
           test -f /tmp/custom-src/tailscale/Makefile
+          rm -rf package/luci-app-tailscale-community
           cp -a /tmp/custom-src/tailscale \
-            package/custom/luci-app-tailscale-community
-          rm -rf package/custom/luci-app-tailscale-community/.git
+            package/luci-app-tailscale-community
+          rm -rf package/luci-app-tailscale-community/.git
 
-          echo "===== REGISTER LOCAL CUSTOM FEED ====="
-          if ! grep -qE '^src-link[[:space:]]+custom[[:space:]]+' feeds.conf.default; then
-            printf '\nsrc-link custom package/custom\n' >> feeds.conf.default
-          fi
-          ./scripts/feeds update custom
-          ./scripts/feeds install -p custom -a
-
-          echo "===== VERIFY CUSTOM FEED PACKAGES ====="
+          echo "===== VERIFY CUSTOM PACKAGE MAKEFILES ====="
           for pkg in luci-app-openclash luci-app-tinyfm luci-app-5gmodem \
                      luci-app-speedtest-onyx luci-app-netmonitor \
                      luci-theme-carbon luci-app-tailscale-community; do
-            test -f "package/feeds/custom/$pkg/Makefile" || {
-              echo "ERROR: custom feed did not install $pkg"
+            test -f "package/$pkg/Makefile" || {
+              echo "ERROR: package/$pkg/Makefile is missing"
               exit 1
             }
-            echo "FOUND package/feeds/custom/$pkg/Makefile"
+            echo "FOUND package/$pkg/Makefile"
           done
 
           grep -q '^PKG_NAME:=luci-app-speedtest-onyx$' \
-            package/feeds/custom/luci-app-speedtest-onyx/Makefile
-          echo "OK: Speedtest Onyx is indexed in the custom feed."
+            package/luci-app-speedtest-onyx/Makefile
+          echo "OK: Speedtest Onyx package source is in the OpenWrt package tree."
       - name: Configure RAX3000M and packages
         working-directory: immortalwrt
         shell: bash
@@ -440,10 +436,11 @@ jobs:
           EOF
 
           echo "===== VERIFY SPEEDTEST PACKAGE BEFORE DEFCONFIG ====="
-          test -f package/feeds/custom/luci-app-speedtest-onyx/Makefile
+          test -f package/luci-app-speedtest-onyx/Makefile
           grep -q '^PKG_NAME:=luci-app-speedtest-onyx$' \
-            package/feeds/custom/luci-app-speedtest-onyx/Makefile
-          ./scripts/feeds list -r custom | grep -E '(^| )luci-app-speedtest-onyx($| )'
+            package/luci-app-speedtest-onyx/Makefile
+          test -f package/luci-app-openclash/Makefile
+          test -f package/luci-app-tailscale-community/Makefile
 
           make defconfig
 
