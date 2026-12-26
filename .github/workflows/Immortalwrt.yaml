@@ -1,4 +1,4 @@
-name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND Speed
+name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND speed
 
 on:
   workflow_dispatch:
@@ -407,8 +407,7 @@ jobs:
 
           p.write_text(s.replace(old, new, 1))
 
-          patched = p.read_text()
-          if new not in patched:
+          if new not in p.read_text():
               raise SystemExit("ERROR: Conninfra Kconfig patch verification failed")
 
           print("OK: MT7981 Conninfra Kconfig flags patched.")
@@ -579,6 +578,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
+          echo "===== INSTALL OPENWRT HOST TOOLS FIRST ====="
+          make tools/install -j"${MAKE_JOBS:-2}" V=s
+
+          echo "===== VERIFY REQUIRED HOST SED ====="
+          if [ ! -x staging_dir/host/bin/sed ]; then
+            echo "ERROR: Host sed was not installed by tools/install"
+            find staging_dir/host -maxdepth 3 -name sed -type f -o -type l || true
+            exit 1
+          fi
+          staging_dir/host/bin/sed --version | head -n 1
 
           echo "===== CLEAN CONNINFRA PACKAGE BUILD ====="
           make package/mtk/drivers/conninfra/clean
@@ -777,6 +787,7 @@ jobs:
             Device: CMCC RAX3000M NAND.
             MT7981 Conninfra Kconfig flags are explicitly enabled and
             checked with a dedicated pre-build compile test.
+            Host tools are installed before the Conninfra precheck.
             The sysupgrade FIT embedded Device Tree is checked for
             SPI NAND and the expected NAND partition labels.
             Included: MTK Wi-Fi, OpenClash Yogxx v0.47.156, TinyFM,
