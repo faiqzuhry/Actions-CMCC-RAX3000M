@@ -125,23 +125,23 @@ jobs:
           if "DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand" not in block:
               raise SystemExit("Failed to select RAX3000M NAND overlay")
 
+          if "emmc" in block:
+              raise SystemExit("eMMC overlay still present in RAX3000M block")
+
           p.write_text(s[:m.start()] + block + s[m.end():])
           print("RAX3000M NAND overlay selected.")
           PY
 
           echo "===== NAND DTS ASSERTIONS ====="
 
-          grep -n 'DEVICE_DTS_OVERLAY' \
-            target/linux/mediatek/image/filogic.mk
+          echo "--- RAX3000M overlay selection ---"
+          sed -n '/^define Device\/cmcc_rax3000m_common/,/^endef/p' \
+            target/linux/mediatek/image/filogic.mk | \
+            grep -n 'DEVICE_DTS_OVERLAY'
 
+          echo "--- NAND overlay tokens ---"
           grep -nE 'spi_nand@0|ubi_rootdisk|label = "(bl2|u-boot-env|factory|fip|ubi)"' \
             target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso
-
-          if grep -Eq 'DEVICE_DTS_OVERLAY[[:space:]]*:=.*emmc' \
-            target/linux/mediatek/image/filogic.mk; then
-            echo "ERROR: eMMC overlay is still selected"
-            exit 1
-          fi
 
       - name: Update and install standard feeds
         working-directory: immortalwrt
