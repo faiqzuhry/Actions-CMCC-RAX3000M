@@ -1,5 +1,4 @@
-
-name: Build 4 RAX3000M ImmortalWrt 25.12.4 NAND Fixed
+name: Build 4 RAX3000M ImmortalWrt 25.12.4 NAND Verified
 
 on:
   workflow_dispatch:
@@ -10,7 +9,7 @@ permissions:
 env:
   SOURCE_REPO: https://github.com/tfnhui/immortalwrt-mt798x-25.12.git
   SOURCE_COMMIT: 5682ac8787f65e56a2d6555440a687535f59531b
-  CCACHE_DIR: ~/.ccache
+  CCACHE_DIR: /home/runner/.ccache
   CCACHE_MAXSIZE: 5G
 
 jobs:
@@ -36,37 +35,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential \
-            clang \
-            flex \
-            bison \
-            g++ \
-            gawk \
-            gcc-multilib \
-            g++-multilib \
-            gettext \
-            git \
-            libncurses-dev \
-            libssl-dev \
-            python3 \
-            python3-setuptools \
-            python3-dev \
-            python3-pip \
-            python3-yaml \
-            rsync \
-            swig \
-            unzip \
-            zlib1g-dev \
-            file \
-            wget \
-            curl \
-            ccache \
-            xsltproc \
-            device-tree-compiler \
-            libelf-dev \
-            libxml-parser-perl \
-            rename \
-            time
+            build-essential clang flex bison g++ gawk gcc-multilib \
+            g++-multilib gettext git libncurses-dev libssl-dev \
+            python3 python3-setuptools python3-dev python3-pip \
+            python3-yaml rsync swig unzip zlib1g-dev file wget curl \
+            ccache xsltproc device-tree-compiler u-boot-tools \
+            libelf-dev libxml-parser-perl rename time
 
       - name: Restore ccache
         uses: actions/cache@v4
@@ -77,54 +51,63 @@ jobs:
             rax3000m-build4-25.12.4-
             rax3000m-build3-25.12.4-
 
-      - name: Clone ImmortalWrt 25.12.4 source
+      - name: Clone ImmortalWrt source
         run: |
           git init immortalwrt
           cd immortalwrt
           git remote add origin "$SOURCE_REPO"
           git fetch --depth=1 origin "$SOURCE_COMMIT"
           git checkout --detach FETCH_HEAD
-
-          echo "===== SOURCE VERSION ====="
+          echo "===== SOURCE ====="
           git log -1 --oneline
-          echo "===== SOURCE COMMIT ====="
           git rev-parse HEAD
 
+      # The upstream target lists NAND and eMMC overlays but its FIT recipes
+      # only embed the base DTB. Integrate the canonical NAND overlay into the
+      # RAX3000M base DTS so both recovery and sysupgrade FITs get that DTB.
       - name: Fix RAX3000M NAND Device Tree
         working-directory: immortalwrt
+        shell: bash
         run: |
+          set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          dts_path = Path(
-              "target/linux/mediatek/dts/mt7981b-cmcc-rax3000m.dts"
-          )
-
-          mk_path = Path(
-              "target/linux/mediatek/image/filogic.mk"
-          )
+          dts_path = Path("target/linux/mediatek/dts/mt7981b-cmcc-rax3000m.dts")
+          mk_path = Path("target/linux/mediatek/image/filogic.mk")
+          overlay_path = Path("target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso")
 
           dts = dts_path.read_text()
+          overlay = overlay_path.read_text()
+
+          # The source's NAND overlay is authoritative. Fail if its structure
+          # changes instead of silently generating a guessed device tree.
+          required_overlay_tokens = [
+              'rootdisk = <&ubi_rootdisk>;',
+              'compatible = "spi-nand";',
+              'label = "bl2";',
+              'label = "u-boot-env";',
+              'label = "factory";',
+              'label = "fip";',
+              'label = "ubi";',
+              'nvmem-cell-names = "eeprom";',
+          ]
+          for token in required_overlay_tokens:
+              assert token in overlay, f"Canonical NAND overlay changed: {token}"
 
           marker = '#include <dt-bindings/leds/common.h>'
-          assert marker in dts, "DTS marker not found; stop safely."
-
           pinctrl_include = '#include <dt-bindings/pinctrl/mt65xx.h>'
+          assert marker in dts, "Base DTS include marker missing"
+          assert "spi_nand@0" not in dts, "NAND node already exists; refusing duplicate patch"
           if pinctrl_include not in dts:
-              dts = dts.replace(
-                  marker,
-                  marker + "\n" + pinctrl_include,
-                  1
-              )
+              dts = dts.replace(marker, marker + "\n" + pinctrl_include, 1)
 
-          assert "spi_nand@0" not in dts, (
-              "NAND node already exists. Stop to avoid duplicate DTS."
-          )
+          # Equivalent source-level integration of the canonical .dtso
+          # fragments, retaining the board's labels and pin configuration.
+          nand = r"""
 
-          nand_nodes = r"""
-
-          /* RAX3000M NAND configuration integrated into the main DTB */
+          /* Integrated from mt7981b-cmcc-rax3000m-nand.dtso */
 
           &chosen {
               rootdisk = <&ubi_rootdisk>;
@@ -171,7 +154,6 @@ jobs:
               spi_nand@0 {
                   compatible = "spi-nand";
                   reg = <0>;
-
                   spi-max-frequency = <52000000>;
                   spi-tx-bus-width = <4>;
                   spi-rx-bus-width = <4>;
@@ -260,46 +242,31 @@ jobs:
               };
           };
           """
-
-          dts_path.write_text(dts.rstrip() + "\n" + nand_nodes)
+          dts_path.write_text(dts.rstrip() + "\n" + nand)
 
           mk = mk_path.read_text()
-
-          pattern = re.compile(
-              r"(define Device/cmcc_rax3000m_common\b.*?endef)",
-              re.S
-          )
-
+          pattern = re.compile(r"(define Device/cmcc_rax3000m_common\b.*?endef)", re.S)
           match = pattern.search(mk)
-          assert match, "RAX3000M common device definition not found."
-
+          assert match, "RAX3000M common device definition not found"
           block = match.group(1)
-
-          overlay_pattern = re.compile(
-              r"(?m)^[ \t]*DEVICE_DTS_OVERLAY[ \t]*:=.*$"
-          )
-
-          assert overlay_pattern.search(block), (
-              "Expected RAX3000M overlay declaration not found."
-          )
-
-          block = overlay_pattern.sub(
+          block, count = re.subn(
+              r"(?m)^[ \t]*DEVICE_DTS_OVERLAY[ \t]*:=.*$",
               "  DEVICE_DTS_OVERLAY :=",
               block,
-              count=1
+              count=1,
           )
+          assert count == 1, "Could not disable the unused eMMC/NAND overlay list"
+          mk_path.write_text(mk[:match.start()] + block + mk[match.end():])
 
-          mk = mk[:match.start()] + block + mk[match.end():]
-          mk_path.write_text(mk)
-
-          print("NAND configuration integrated into main DTS.")
-          print("RAX3000M eMMC/NAND overlay list disabled for this target.")
+          print("Canonical NAND overlay integrated into the RAX3000M base DTS.")
+          print("Unused overlay list removed only from cmcc_rax3000m_common.")
           PY
 
-          echo "===== CHECK NAND DTS PATCH ====="
-          grep -nE \
-            'spi_nand@0|spi0_flash_pins|ubi_rootdisk|macaddr_factory' \
+          echo "===== PATCH ASSERTIONS ====="
+          grep -nE 'spi_nand@0|spi0_flash_pins|ubi_rootdisk|macaddr_factory' \
             target/linux/mediatek/dts/mt7981b-cmcc-rax3000m.dts
+          ! grep -q 'DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-emmc' \
+            target/linux/mediatek/image/filogic.mk
 
       - name: Update and install standard feeds
         working-directory: immortalwrt
@@ -309,75 +276,60 @@ jobs:
 
       - name: Add custom LuCI packages
         working-directory: immortalwrt
+        shell: bash
         run: |
-          mkdir -p package/custom
-          mkdir -p /tmp/custom-src
+          set -euo pipefail
+          mkdir -p package/custom /tmp/custom-src
 
           echo "===== OPENCLASH YOGXX v0.47.156 ====="
+          rm -rf feeds/luci/applications/luci-app-openclash
           git clone --depth=1 --branch v0.47.156 \
-            https://github.com/Yogxx/OpenClash.git \
-            /tmp/custom-src/openclash
-
+            https://github.com/Yogxx/OpenClash.git /tmp/custom-src/openclash
           test -f /tmp/custom-src/openclash/luci-app-openclash/Makefile
-          cp -a /tmp/custom-src/openclash/luci-app-openclash \
-            package/custom/
+          cp -a /tmp/custom-src/openclash/luci-app-openclash package/custom/
 
           echo "===== TINYFM YOGXX ====="
-          git clone --depth=1 \
-            https://github.com/Yogxx/tinyfm-snapshot.git \
+          git clone --depth=1 https://github.com/Yogxx/tinyfm-snapshot.git \
             /tmp/custom-src/tinyfm
-
           test -f /tmp/custom-src/tinyfm/luci-app-tinyfm/Makefile
-          cp -a /tmp/custom-src/tinyfm/luci-app-tinyfm \
-            package/custom/
+          cp -a /tmp/custom-src/tinyfm/luci-app-tinyfm package/custom/
 
-          echo "===== 5G MODEM FILDUNSKY ====="
-          git clone --depth=1 \
-            https://github.com/fildunsky/luci-app-5gmodem.git \
-            /tmp/custom-src/5gmodem
-
+          echo "===== 5G MODEM FILDUNSKY v4.2.32 ====="
+          git clone --depth=1 --branch v4.2.32 \
+            https://github.com/fildunsky/luci-app-5gmodem.git /tmp/custom-src/5gmodem
           test -f /tmp/custom-src/5gmodem/luci-app-5gmodem/Makefile
-          cp -a /tmp/custom-src/5gmodem/luci-app-5gmodem \
-            package/custom/
+          cp -a /tmp/custom-src/5gmodem/luci-app-5gmodem package/custom/
 
           echo "===== SPEEDTEST ONYX ====="
           git clone --depth=1 \
             https://github.com/MrManiesh/luci-app-speedtest-onyx.git \
             /tmp/custom-src/speedtest
-
           test -f /tmp/custom-src/speedtest/Makefile
           mkdir -p package/custom/luci-app-speedtest-onyx
-          cp -a /tmp/custom-src/speedtest/. \
-            package/custom/luci-app-speedtest-onyx/
+          cp -a /tmp/custom-src/speedtest/. package/custom/luci-app-speedtest-onyx/
           rm -rf package/custom/luci-app-speedtest-onyx/.git
 
           echo "===== NETMONITOR v1.0.1 ====="
           git clone --depth=1 --branch v1.0.1 \
             https://github.com/rizkikotet-dev/luci-app-netmonitor.git \
             /tmp/custom-src/netmonitor
-
           test -f /tmp/custom-src/netmonitor/Makefile
           mkdir -p package/custom/luci-app-netmonitor
-          cp -a /tmp/custom-src/netmonitor/. \
-            package/custom/luci-app-netmonitor/
+          cp -a /tmp/custom-src/netmonitor/. package/custom/luci-app-netmonitor/
           rm -rf package/custom/luci-app-netmonitor/.git
 
           echo "===== CARBON THEME ====="
-          git clone --depth=1 \
-            https://github.com/mrjoechen/luci-theme-carbon.git \
+          git clone --depth=1 https://github.com/mrjoechen/luci-theme-carbon.git \
             /tmp/custom-src/carbon
-
           test -f /tmp/custom-src/carbon/Makefile
           mkdir -p package/custom/luci-theme-carbon
-          cp -a /tmp/custom-src/carbon/. \
-            package/custom/luci-theme-carbon/
+          cp -a /tmp/custom-src/carbon/. package/custom/luci-theme-carbon/
           rm -rf package/custom/luci-theme-carbon/.git
 
           echo "===== TAILSCALE COMMUNITY YOGXX ====="
           git clone --depth=1 \
             https://github.com/Yogxx/luci-app-tailscale-community.git \
             /tmp/custom-src/tailscale
-
           test -f /tmp/custom-src/tailscale/Makefile
           rm -rf feeds/luci/applications/luci-app-tailscale-community
           mkdir -p feeds/luci/applications/luci-app-tailscale-community
@@ -385,13 +337,15 @@ jobs:
             feeds/luci/applications/luci-app-tailscale-community/
           rm -rf feeds/luci/applications/luci-app-tailscale-community/.git
 
-          echo "===== CHECK CUSTOM PACKAGES ====="
+          echo "===== CUSTOM PACKAGE MAKEFILES ====="
           find package/custom -maxdepth 2 -name Makefile -print
           test -f feeds/luci/applications/luci-app-tailscale-community/Makefile
 
-      - name: Configure RAX3000M NAND and packages
+      - name: Configure RAX3000M and packages
         working-directory: immortalwrt
+        shell: bash
         run: |
+          set -euo pipefail
           cat > .config <<'EOF'
           CONFIG_TARGET_mediatek=y
           CONFIG_TARGET_mediatek_filogic=y
@@ -400,7 +354,6 @@ jobs:
           CONFIG_CCACHE=y
 
           CONFIG_PACKAGE_luci=y
-
           CONFIG_PACKAGE_kmod-mt_wifi=y
 
           CONFIG_PACKAGE_luci-app-openclash=y
@@ -435,7 +388,6 @@ jobs:
           CONFIG_PACKAGE_netdata=y
           CONFIG_PACKAGE_vnstat2=y
           CONFIG_PACKAGE_vnstati2=y
-
           CONFIG_PACKAGE_dnsmasq-full=y
           CONFIG_PACKAGE_kmod-tun=y
           CONFIG_PACKAGE_ip-full=y
@@ -446,57 +398,57 @@ jobs:
           CONFIG_PACKAGE_jq=y
           EOF
 
-          echo "===== REMOVE UNWANTED PACKAGES ====="
-          sed -i -E \
-            '/^CONFIG_PACKAGE_[^=]*(nikki|wol|samba4|bandix|openvpn-server)[^=]*=[ym]$/d' \
-            .config
-
           make defconfig
 
           echo "===== VERIFY REQUIRED PACKAGES ====="
-          REQUIRED='
-          CONFIG_PACKAGE_kmod-mt_wifi=y
-          CONFIG_PACKAGE_luci-app-openclash=y
-          CONFIG_PACKAGE_luci-app-tinyfm=y
-          CONFIG_PACKAGE_luci-app-tailscale-community=y
-          CONFIG_PACKAGE_tailscale=y
-          CONFIG_PACKAGE_luci-app-speedtest-onyx=y
-          CONFIG_PACKAGE_luci-app-netmonitor=y
-          CONFIG_PACKAGE_luci-theme-carbon=y
-          CONFIG_PACKAGE_luci-app-5gmodem=y
-          '
-
-          while IFS= read -r symbol; do
-            [ -z "$symbol" ] && continue
+          REQUIRED=(
+            CONFIG_PACKAGE_kmod-mt_wifi=y
+            CONFIG_PACKAGE_luci-app-openclash=y
+            CONFIG_PACKAGE_luci-app-tinyfm=y
+            CONFIG_PACKAGE_luci-app-tailscale-community=y
+            CONFIG_PACKAGE_tailscale=y
+            CONFIG_PACKAGE_luci-app-speedtest-onyx=y
+            CONFIG_PACKAGE_luci-app-netmonitor=y
+            CONFIG_PACKAGE_luci-theme-carbon=y
+            CONFIG_PACKAGE_luci-app-5gmodem=y
+          )
+          for symbol in "${REQUIRED[@]}"; do
             grep -qx "$symbol" .config || {
               echo "ERROR: Required package missing: $symbol"
               exit 1
             }
-          done <<EOF
-          $REQUIRED
-          EOF
+          done
 
           echo "===== VERIFY FORBIDDEN PACKAGES ====="
-          if grep -Ei \
-            '^CONFIG_PACKAGE_[^=]*(nikki|wol|samba4|bandix|openvpn-server)[^=]*=[ym]$' \
-            .config; then
-            echo "ERROR: An unwanted package is still selected."
-            exit 1
-          fi
-
+          FORBIDDEN=(
+            CONFIG_PACKAGE_nikki
+            CONFIG_PACKAGE_luci-app-nikki
+            CONFIG_PACKAGE_luci-app-wol
+            CONFIG_PACKAGE_etherwake
+            CONFIG_PACKAGE_wakeonlan
+            CONFIG_PACKAGE_luci-app-wakeonlan
+            CONFIG_PACKAGE_samba4-server
+            CONFIG_PACKAGE_luci-app-samba4
+            CONFIG_PACKAGE_bandix
+            CONFIG_PACKAGE_luci-app-bandix
+            CONFIG_PACKAGE_luci-app-openvpn-server
+          )
+          for symbol in "${FORBIDDEN[@]}"; do
+            if grep -E "^${symbol}=[ym]$" .config; then
+              echo "ERROR: Forbidden package selected: $symbol"
+              exit 1
+            fi
+          done
           echo "OK: Nikki, WOL, Samba4, Bandix and LuCI OpenVPN Server excluded."
 
-          echo "===== SAVE FINAL CONFIG ====="
           cp .config .config.build4
 
       - name: Set router defaults
         working-directory: immortalwrt
         run: |
           mkdir -p files/etc/uci-defaults
-
           cat > files/etc/uci-defaults/99-rax3000m-defaults <<'EOF'
           #!/bin/sh
-
           uci -q set network.lan.ipaddr='192.168.2.1'
 
           uci -q set system.ntp.enabled='1'
@@ -508,13 +460,15 @@ jobs:
 
           uci -q set luci.main.mediaurlbase='/luci-static/carbon'
 
+          grep -q '^net.netfilter.nf_conntrack_max=' /etc/sysctl.conf 2>/dev/null || \
+            echo 'net.netfilter.nf_conntrack_max=65535' >> /etc/sysctl.conf
+          sysctl -w net.netfilter.nf_conntrack_max=65535 2>/dev/null || true
+
           uci -q commit network
           uci -q commit system
           uci -q commit luci
-
           exit 0
           EOF
-
           chmod 0755 files/etc/uci-defaults/99-rax3000m-defaults
 
       - name: Download sources
@@ -527,113 +481,135 @@ jobs:
         run: |
           ccache -M 5G
           ccache -z
-
           echo "===== BUILD START ====="
           date -u
-
           make -j"$(nproc)" V=s
-
           echo "===== BUILD FINISHED ====="
           date -u
-
           ccache -s
 
-      - name: Verify NAND Device Tree and firmware
+      # Do not trust a string search of the ITB. Extract its actual FDT and
+      # validate the NAND controller, SPI NAND node, partition map and rootdisk.
+      - name: Verify NAND Device Tree inside FIT images
         working-directory: immortalwrt
+        shell: bash
         run: |
-          set -e
-
-          echo "===== FIND COMPILED DTB ====="
-          DTB="$(find build_dir -type f \
-            -name 'image-mt7981b-cmcc-rax3000m.dtb' \
-            | head -n 1)"
-
-          test -n "$DTB"
-          echo "DTB: $DTB"
-
+          set -euo pipefail
           DTC="$PWD/staging_dir/host/bin/dtc"
+          FDTGET="$(command -v fdtget)"
+          DUMPIMAGE="$(command -v dumpimage)"
           test -x "$DTC"
+          test -x "$DUMPIMAGE"
+          RELEASE_DIR="$GITHUB_WORKSPACE/release"
+          mkdir -p "$RELEASE_DIR"
 
-          "$DTC" -I dtb -O dts "$DTB" > /tmp/rax3000m-build4.dts
+          verify_dtb() {
+            local dtb="$1" label="$2" status compatible actual
+            "$DTC" -I dtb -O dts "$dtb" > "/tmp/${label}.dts"
 
-          echo "===== CHECK NAND CONTENT IN DTB ====="
-          grep -q 'spi-nand' /tmp/rax3000m-build4.dts
-          grep -q 'label = "bl2"' /tmp/rax3000m-build4.dts
-          grep -q 'label = "u-boot-env"' /tmp/rax3000m-build4.dts
-          grep -q 'label = "factory"' /tmp/rax3000m-build4.dts
-          grep -q 'label = "fip"' /tmp/rax3000m-build4.dts
-          grep -q 'label = "ubi"' /tmp/rax3000m-build4.dts
-          grep -q 'rootdisk' /tmp/rax3000m-build4.dts
+            status="$("$FDTGET" -t s "$dtb" /soc/spi@1100a000 status)"
+            [ "$status" = "okay" ] || {
+              echo "ERROR: SPI0 status is '$status', expected 'okay'"
+              exit 1
+            }
 
-          echo "OK: NAND, MTD partitions, UBI and rootdisk found in DTB."
+            compatible="$("$FDTGET" -t s "$dtb" \
+              /soc/spi@1100a000/spi_nand@0 compatible)"
+            [ "$compatible" = "spi-nand" ] || {
+              echo "ERROR: SPI NAND compatible is '$compatible'"
+              exit 1
+            }
 
-          echo "===== FIND SYSUPGRADE IMAGE ====="
-          IMAGE="$(find bin/targets/mediatek/filogic \
-            -maxdepth 1 \
-            -name '*cmcc_rax3000m*squashfs-sysupgrade.itb' \
-            | head -n 1)"
+            check_partition() {
+              local node="$1" expected="$2"
+              actual="$("$FDTGET" -t s "$dtb" \
+                "/soc/spi@1100a000/spi_nand@0/partitions/${node}" label)"
+              [ "$actual" = "$expected" ] || {
+                echo "ERROR: ${node}: expected ${expected}, got ${actual}"
+                exit 1
+              }
+            }
 
+            check_partition partition@0 bl2
+            check_partition partition@100000 u-boot-env
+            check_partition partition@180000 factory
+            check_partition partition@380000 fip
+            check_partition partition@580000 ubi
+            "$FDTGET" -t x "$dtb" /chosen rootdisk >/dev/null
+            grep -q 'nvmem-cell-names = "eeprom"' "/tmp/${label}.dts"
+
+            echo "PASS: ${label}: SPI NAND, all partitions, UBI rootdisk and Wi-Fi EEPROM."
+          }
+
+          verify_fit() {
+            local image="$1" label="$2" listing index
+            listing="$("$DUMPIMAGE" -l "$image" 2>&1)"
+            printf '%s\n' "$listing"
+            index="$(printf '%s\n' "$listing" | awk '
+              /^[[:space:]]*Image [0-9]+/ { image_index=$2 }
+              /Type:.*Flat Device Tree/ { print image_index; exit }
+            ')"
+            [ -n "$index" ] || {
+              echo "ERROR: No Flat Device Tree component found in $image"
+              exit 1
+            }
+            "$DUMPIMAGE" -T flat_dt -p "$index" -o "/tmp/${label}.dtb" "$image"
+            verify_dtb "/tmp/${label}.dtb" "$label"
+          }
+
+          IMAGE="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
+            -name '*cmcc_rax3000m*squashfs-sysupgrade.itb' -print -quit)"
           test -n "$IMAGE"
           test -s "$IMAGE"
+          echo "===== VERIFY SYSUPGRADE FIT ====="
+          verify_fit "$IMAGE" rax3000m-sysupgrade
+          cp "$IMAGE" "$RELEASE_DIR/"
 
-          echo "IMAGE: $IMAGE"
-
-          echo "===== VERIFY NAND DATA IN FIT IMAGE ====="
-          strings "$IMAGE" | grep -q 'spi-nand'
-          strings "$IMAGE" | grep -q 'rootdisk'
-
-          echo "OK: FIT image contains NAND Device Tree strings."
-
-          mkdir -p ../release
-          cp "$IMAGE" ../release/
-
-          MANIFEST="$(find bin/targets/mediatek/filogic \
-            -maxdepth 1 \
-            -name '*cmcc_rax3000m.manifest' \
-            | head -n 1)"
-
-          if [ -n "$MANIFEST" ]; then
-            cp "$MANIFEST" ../release/
+          RECOVERY="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
+            -name '*cmcc_rax3000m*recovery.itb' -print -quit)"
+          if [ -n "$RECOVERY" ]; then
+            echo "===== VERIFY RECOVERY FIT ====="
+            verify_fit "$RECOVERY" rax3000m-recovery
+            cp "$RECOVERY" "$RELEASE_DIR/"
+          else
+            echo "No separate recovery ITB was generated."
           fi
 
-          cp .config.build4 ../release/config.buildinfo
-          git rev-parse HEAD > ../release/source-commit.txt
-
-          cd ../release
+          MANIFEST="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
+            -name '*cmcc_rax3000m.manifest' -print -quit)"
+          if [ -n "$MANIFEST" ]; then cp "$MANIFEST" "$RELEASE_DIR/"; fi
+          cp .config.build4 "$RELEASE_DIR/config.buildinfo"
+          git rev-parse HEAD > "$RELEASE_DIR/source-commit.txt"
+          cd "$RELEASE_DIR"
           sha256sum * > sha256sums.txt
-
-          echo "===== RELEASE CONTENTS ====="
+          echo "===== VERIFIED RELEASE FILES ====="
           ls -lh
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: RAX3000M-ImmortalWrt-25.12.4-Build-4
+          name: RAX3000M-ImmortalWrt-25.12.4-Build-4-NAND-Verified
           path: release/*
           if-no-files-found: error
           retention-days: 30
 
       - name: Publish Build 4 release
+        if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-4-${{ github.run_number }}
-          name: Build 4 RAX3000M ImmortalWrt 25.12.4 NAND
+          name: Build 4 RAX3000M ImmortalWrt 25.12.4 NAND Verified
           body: |
-            ImmortalWrt 25.12.4 Stable
-            Device: CMCC RAX3000M NAND
-            Source: tfnhui/immortalwrt-mt798x-25.12
-            Kernel: 6.12
+            ImmortalWrt source pinned to tfnhui/immortalwrt-mt798x-25.12.
+            Device: CMCC RAX3000M NAND.
+            The sysupgrade FIT's embedded Device Tree is extracted and checked
+            for enabled SPI0, SPI NAND, the five NAND partitions, UBI rootdisk,
+            and Wi-Fi EEPROM mapping before publishing.
 
-            NAND Device Tree integrated directly into the main DTB.
-            FIT image checked for SPI NAND, MTD partitions, UBI and rootdisk.
+            Included: MTK Wi-Fi, Yogxx OpenClash, Yogxx TinyFM,
+            Yogxx Tailscale Community, Fildunsky 5G Modem, Speedtest Onyx,
+            Netmonitor and Carbon theme.
 
-            Excluded:
-            - Nikki
-            - WOL
-            - Samba4
-            - Bandix
-            - LuCI OpenVPN Server
-
-            Only the sysupgrade firmware is published.
+            Excluded: Nikki, WOL, Samba4, Bandix and LuCI OpenVPN Server.
           files: release/*
           generate_release_notes: true
