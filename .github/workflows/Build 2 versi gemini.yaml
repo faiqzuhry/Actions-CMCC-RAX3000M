@@ -145,10 +145,10 @@ jobs:
           git clone --depth 1 "$SPEEDTEST_REPO" /tmp/luci-app-speedtest-onyx
           test -d /tmp/luci-app-speedtest-onyx/root
           test -d /tmp/luci-app-speedtest-onyx/htdocs
-          mkdir -p package/custom/luci-app-speedtest-onyx
-          cp -a /tmp/luci-app-speedtest-onyx/root package/custom/luci-app-speedtest-onyx/
-          cp -a /tmp/luci-app-speedtest-onyx/htdocs package/custom/luci-app-speedtest-onyx/
-          cat > package/custom/luci-app-speedtest-onyx/Makefile <<'EOF'
+          mkdir -p package/luci-app-speedtest-onyx
+          cp -a /tmp/luci-app-speedtest-onyx/root package/luci-app-speedtest-onyx/
+          cp -a /tmp/luci-app-speedtest-onyx/htdocs package/luci-app-speedtest-onyx/
+          cat > package/luci-app-speedtest-onyx/Makefile <<'EOF'
           include $(TOPDIR)/rules.mk
           PKG_NAME:=luci-app-speedtest-onyx
           PKG_VERSION:=1.6
@@ -190,19 +190,14 @@ jobs:
           $(eval $(call BuildPackage,luci-app-speedtest-onyx))
           EOF
 
-      - name: Register custom Speedtest feed
+      - name: Verify Speedtest Onyx local package
         run: |
           set -euxo pipefail
           cd immortalwrt
-          test -f package/custom/luci-app-speedtest-onyx/Makefile
-          grep -q '^src-link custom ./package/custom$' feeds.conf.default || \
-            echo 'src-link custom ./package/custom' >> feeds.conf.default
-          ./scripts/feeds update custom
-          ./scripts/feeds install -p custom luci-app-speedtest-onyx
-          test -e package/feeds/custom/luci-app-speedtest-onyx
-          test -f package/feeds/custom/luci-app-speedtest-onyx/Makefile
-          grep -q '^PKG_NAME:=luci-app-speedtest-onyx$' package/feeds/custom/luci-app-speedtest-onyx/Makefile
-          echo "Speedtest Onyx registered in custom feed."
+          test -f package/luci-app-speedtest-onyx/Makefile
+          grep -q '^PKG_NAME:=luci-app-speedtest-onyx$' package/luci-app-speedtest-onyx/Makefile
+          grep -q '^$(eval $(call BuildPackage,luci-app-speedtest-onyx))$' package/luci-app-speedtest-onyx/Makefile
+          echo "Speedtest Onyx is installed as a native local package; no custom feed symlink is required."
 
       - name: Register custom LuCI packages
         run: |
@@ -217,7 +212,7 @@ jobs:
             ln -s "../../../feeds/luci/applications/$pkg" "package/feeds/luci/$pkg"
             test -f "package/feeds/luci/$pkg/Makefile"
           done
-          test -f package/feeds/custom/luci-app-speedtest-onyx/Makefile
+          test -f package/luci-app-speedtest-onyx/Makefile
           test ! -e feeds/openclash
           test ! -e package/feeds/openclash/luci-app-openclash
 
@@ -386,13 +381,13 @@ jobs:
 
           echo "===== VERIFY SPEEDTEST PACKAGE REGISTRATION ====="
           if ! grep -q '^CONFIG_PACKAGE_luci-app-speedtest-onyx=y$' .config; then
-            echo "::error::Speedtest Onyx was not selected by Kconfig after custom-feed registration"
-            echo "===== FEED LINK ====="
-            ls -la package/feeds/custom/ || true
+            echo "::error::Speedtest Onyx was not selected by Kconfig as a local package"
+            echo "===== LOCAL PACKAGE DIRECTORY ====="
+            find package/luci-app-speedtest-onyx -maxdepth 3 -type f -print || true
             echo "===== PACKAGE MAKEFILE ====="
-            sed -n '1,180p' package/feeds/custom/luci-app-speedtest-onyx/Makefile || true
+            sed -n '1,180p' package/luci-app-speedtest-onyx/Makefile || true
             echo "===== KCONFIG SYMBOL SEARCH ====="
-            grep -R -n -E 'luci-app-speedtest-onyx|speedtest-onyx' tmp/.config-package.in package/feeds/custom/luci-app-speedtest-onyx 2>/dev/null || true
+            grep -R -n -E 'luci-app-speedtest-onyx|speedtest-onyx' tmp/.config-package.in package/luci-app-speedtest-onyx 2>/dev/null || true
             exit 1
           fi
 
@@ -514,12 +509,12 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/output"
           cp "$IMAGE" "$GITHUB_WORKSPACE/output/"
           TARGET_DIR="bin/targets/mediatek/filogic"
-          find "$TARGET_DIR" -maxdepth 1 -type f \\
-            \( -name '*rax3000m-nand-preloader.bin' \\
-               -o -name '*rax3000m-nand-bl31-uboot.fip' \\
-               -o -name '*rax3000m.manifest' \\
-               -o -name '*rax3000m.config' \\
-               -o -name '*rax3000m.buildinfo' \) \\
+          find "$TARGET_DIR" -maxdepth 1 -type f \
+            \( -name '*rax3000m-nand-preloader.bin' \
+               -o -name '*rax3000m-nand-bl31-uboot.fip' \
+               -o -name '*rax3000m.manifest' \
+               -o -name '*rax3000m.config' \
+               -o -name '*rax3000m.buildinfo' \) \
             -exec cp -v '{}' "$GITHUB_WORKSPACE/output/" \;
           echo "===== FINAL NAND-ONLY OUTPUT ====="
           find "$GITHUB_WORKSPACE/output" -maxdepth 1 -type f -printf '%f\n' | sort
