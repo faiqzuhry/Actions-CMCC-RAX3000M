@@ -1,4 +1,4 @@
-name: Build RAX3000M NAND ImmortalWrt 25.12 (OpenWrt 25.12.4 base)
+name: Build RAX3000M NAND ImmortalWrt 25.12 (OpenWrt 25.12.4 base
 
 on:
   workflow_dispatch:
