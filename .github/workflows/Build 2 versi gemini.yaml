@@ -1,10 +1,14 @@
-name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND WARP Fixed
+name: Build RAX3000M NAND ImmortalWrt 25.12 (OpenWrt 25.12.4 base)
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: rax3000m-nand-build4
+  cancel-in-progress: false
 
 env:
   SOURCE_REPO: https://github.com/tfnhui/immortalwrt-mt798x-25.12.git
@@ -51,7 +55,7 @@ jobs:
       - name: Restore ccache
         uses: actions/cache@v4
         with:
-          path: ${{ env.CCACHE_DIR }}
+          path: .ccache
           key: ${{ runner.os }}-rax3000m-build4-ccache-${{ github.run_id }}
           restore-keys: |
             ${{ runner.os }}-rax3000m-build4-ccache-
@@ -77,226 +81,63 @@ jobs:
           git fetch --depth=1 origin "$SOURCE_COMMIT"
           git checkout --detach FETCH_HEAD
 
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+
           echo "===== SOURCE ====="
           git log -1 --oneline
           git rev-parse HEAD
 
-      - name: Fix RAX3000M NAND Device Tree
+      - name: Select RAX3000M NAND device tree
         working-directory: immortalwrt
         shell: bash
         run: |
           set -euo pipefail
 
+          test -f target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso
+          grep -Fq 'spi_nand@0' \
+            target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso
+          grep -Fq 'ubi_rootdisk' \
+            target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso
+
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          dts_path = Path("target/linux/mediatek/dts/mt7981b-cmcc-rax3000m.dts")
-          mk_path = Path("target/linux/mediatek/image/filogic.mk")
-          overlay_path = Path("target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso")
+          p = Path("target/linux/mediatek/image/filogic.mk")
+          s = p.read_text()
 
-          dts = dts_path.read_text()
-          overlay = overlay_path.read_text()
-
-          required = [
-              'rootdisk = <&ubi_rootdisk>;',
-              'compatible = "spi-nand";',
-              'label = "bl2";',
-              'label = "u-boot-env";',
-              'label = "factory";',
-              'label = "fip";',
-              'label = "ubi";',
-              'nvmem-cell-names = "eeprom";',
-          ]
-
-          for token in required:
-              if token not in overlay:
-                  raise SystemExit(f"ERROR: NAND overlay token missing: {token}")
-
-          marker = '#include <dt-bindings/leds/common.h>'
-          pinctrl_include = '#include <dt-bindings/pinctrl/mt65xx.h>'
-
-          if marker not in dts:
-              raise SystemExit("Base DTS include marker missing")
-
-          if "spi_nand@0" not in dts:
-              if pinctrl_include not in dts:
-                  dts = dts.replace(marker, marker + "\n" + pinctrl_include, 1)
-
-              nand = r"""
-
-          /* Integrated from mt7981b-cmcc-rax3000m-nand.dtso */
-
-          &chosen {
-              rootdisk = <&ubi_rootdisk>;
-          };
-
-          &gmac0 {
-              nvmem-cells = <&macaddr_factory_2a 0>;
-              nvmem-cell-names = "mac-address";
-          };
-
-          &gmac1 {
-              nvmem-cells = <&macaddr_factory_24 0>;
-              nvmem-cell-names = "mac-address";
-          };
-
-          &pio {
-              spi0_flash_pins: spi0-pins {
-                  mux {
-                      function = "spi";
-                      groups = "spi0", "spi0_wp_hold";
-                  };
-
-                  conf-pu {
-                      pins = "SPI0_CS", "SPI0_HOLD", "SPI0_WP";
-                      drive-strength = <MTK_DRIVE_8mA>;
-                      bias-disable;
-                  };
-
-                  conf-pd {
-                      pins = "SPI0_CLK", "SPI0_MOSI", "SPI0_MISO";
-                      drive-strength = <MTK_DRIVE_8mA>;
-                      bias-disable;
-                  };
-              };
-          };
-
-          &spi0 {
-              #address-cells = <1>;
-              #size-cells = <0>;
-              pinctrl-names = "default";
-              pinctrl-0 = <&spi0_flash_pins>;
-              status = "okay";
-
-              spi_nand@0 {
-                  compatible = "spi-nand";
-                  reg = <0>;
-                  spi-max-frequency = <52000000>;
-                  spi-tx-bus-width = <4>;
-                  spi-rx-bus-width = <4>;
-
-                  partitions {
-                      compatible = "fixed-partitions";
-                      #address-cells = <1>;
-                      #size-cells = <1>;
-
-                      partition@0 {
-                          label = "bl2";
-                          reg = <0x00000 0x0100000>;
-                          read-only;
-                      };
-
-                      partition@100000 {
-                          label = "u-boot-env";
-                          reg = <0x100000 0x80000>;
-                      };
-
-                      partition@180000 {
-                          label = "factory";
-                          reg = <0x180000 0x200000>;
-                          read-only;
-
-                          nvmem-layout {
-                              compatible = "fixed-layout";
-                              #address-cells = <1>;
-                              #size-cells = <1>;
-
-                              eeprom_factory_0: eeprom@0 {
-                                  reg = <0x0 0x1000>;
-                              };
-
-                              macaddr_factory_a: macaddr@a {
-                                  compatible = "mac-base";
-                                  reg = <0xa 0x6>;
-                                  #nvmem-cell-cells = <1>;
-                              };
-
-                              macaddr_factory_24: macaddr@24 {
-                                  compatible = "mac-base";
-                                  reg = <0x24 0x6>;
-                                  #nvmem-cell-cells = <1>;
-                              };
-
-                              macaddr_factory_2a: macaddr@2a {
-                                  compatible = "mac-base";
-                                  reg = <0x2a 0x6>;
-                                  #nvmem-cell-cells = <1>;
-                              };
-                          };
-                      };
-
-                      partition@380000 {
-                          label = "fip";
-                          reg = <0x380000 0x200000>;
-                          read-only;
-                      };
-
-                      partition@580000 {
-                          compatible = "linux,ubi";
-                          label = "ubi";
-                          reg = <0x580000 0x7200000>;
-
-                          volumes {
-                              ubi_rootdisk: ubi-volume-fit {
-                                  volname = "fit";
-                              };
-                          };
-                      };
-                  };
-              };
-          };
-
-          &wifi {
-              #address-cells = <1>;
-              #size-cells = <0>;
-              nvmem-cells = <&eeprom_factory_0>;
-              nvmem-cell-names = "eeprom";
-
-              band@1 {
-                  reg = <1>;
-                  nvmem-cells = <&macaddr_factory_a 0>;
-                  nvmem-cell-names = "mac-address";
-              };
-          };
-          """
-
-              dts_path.write_text(dts.rstrip() + "\n" + nand)
-
-          mk = mk_path.read_text()
-          pattern = re.compile(
+          m = re.search(
               r"(define Device/cmcc_rax3000m_common\b.*?endef)",
-              re.S
+              s,
+              re.S,
           )
 
-          match = pattern.search(mk)
-          if not match:
+          if not m:
               raise SystemExit("RAX3000M common device definition not found")
 
-          block = match.group(1)
-
-          # Komentar baris ini untuk mencegah konflik dengan DTS NAND yang sudah di-inline
-          block, count = re.subn(
+          block = re.sub(
               r"(?m)^[ \t]*DEVICE_DTS_OVERLAY[ \t]*:=.*$",
-              "  # DEVICE_DTS_OVERLAY cleared to prevent conflict with inlined NAND DTS",
-              block,
+              "  DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand",
+              m.group(1),
               count=1,
           )
 
-          if count != 1:
-              raise SystemExit("Could not disable common overlay list")
+          if "DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand" not in block:
+              raise SystemExit("Failed to select RAX3000M NAND overlay")
 
-          mk_path.write_text(mk[:match.start()] + block + mk[match.end():])
-
-          print("RAX3000M NAND DTS patch completed.")
+          p.write_text(s[:m.start()] + block + s[m.end():])
+          print("RAX3000M NAND overlay selected.")
           PY
 
           echo "===== NAND DTS ASSERTIONS ====="
 
-          grep -nE 'spi_nand@0|spi0_flash_pins|ubi_rootdisk|macaddr_factory' \
-            target/linux/mediatek/dts/mt7981b-cmcc-rax3000m.dts
+          grep -n 'DEVICE_DTS_OVERLAY' \
+            target/linux/mediatek/image/filogic.mk
 
-          if grep -q 'DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-emmc' \
+          grep -nE 'spi_nand@0|ubi_rootdisk|label = "(bl2|u-boot-env|factory|fip|ubi)"' \
+            target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso
+
+          if grep -Eq 'DEVICE_DTS_OVERLAY[[:space:]]*:=.*emmc' \
             target/linux/mediatek/image/filogic.mk; then
             echo "ERROR: eMMC overlay is still selected"
             exit 1
@@ -335,8 +176,7 @@ jobs:
           cp -a /tmp/custom-src/tinyfm/luci-app-tinyfm \
             package/custom/luci-app-tinyfm
 
-          # PERBAIKAN: v4.2.32 tidak ada, menggunakan v4.2.33 (rilis terbaru)
-          git clone --depth=1 --branch v4.2.33 \
+          git clone --depth=1 --branch v4.2.32 \
             https://github.com/fildunsky/luci-app-5gmodem.git \
             /tmp/custom-src/5gmodem
 
@@ -419,7 +259,6 @@ jobs:
           s = p.read_text()
 
           old = "KCONFIG_FLAGS:=$(foreach c, $(PKG_KCONFIG),$(if $(CONFIG_$c),CONFIG_$(c)=$(CONFIG_$(c))))"
-
           new = "KCONFIG_FLAGS:=CONFIG_MTK_CONNINFRA_APSOC=y CONFIG_MTK_CONNINFRA_APSOC_MT7981=y"
 
           if s.count(old) != 1:
@@ -570,6 +409,7 @@ jobs:
             CONFIG_MTK_CONNINFRA_APSOC=y
             CONFIG_MTK_CONNINFRA_APSOC_MT7981=y
             CONFIG_PACKAGE_luci-app-mtwifi-cfg=y
+            CONFIG_PACKAGE_luci-app-turboacc-mtk=y
             CONFIG_PACKAGE_luci-app-openclash=y
             CONFIG_PACKAGE_luci-app-5gmodem=y
             CONFIG_PACKAGE_luci-app-netmonitor=y
@@ -748,8 +588,8 @@ jobs:
           DTC="$PWD/staging_dir/host/bin/dtc"
           DUMPIMAGE="$(command -v dumpimage || true)"
 
-          test -x "$DTC" || { echo "ERROR: dtc not found"; exit 1; }
-          test -n "$DUMPIMAGE" || { echo "ERROR: dumpimage not found (install u-boot-tools)"; exit 1; }
+          test -x "$DTC"
+          test -n "$DUMPIMAGE"
 
           RELEASE_DIR="$GITHUB_WORKSPACE/release"
           mkdir -p "$RELEASE_DIR"
@@ -812,7 +652,8 @@ jobs:
           }
 
           IMAGE="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
-            -name '*cmcc_rax3000m*squashfs-sysupgrade.itb' -print -quit)"
+            -name 'immortalwrt-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb' \
+            -print -quit)"
 
           if [ -z "$IMAGE" ] || [ ! -s "$IMAGE" ]; then
             echo "ERROR: RAX3000M sysupgrade FIT image not found"
@@ -820,11 +661,23 @@ jobs:
             exit 1
           fi
 
+          IMAGE_SIZE="$(stat -c '%s' "$IMAGE")"
+          MAX_IMAGE_SIZE=$((0x7200000))
+
+          printf 'Sysupgrade image size: %s bytes\n' "$IMAGE_SIZE"
+          printf 'Maximum UBI size:      %s bytes\n' "$MAX_IMAGE_SIZE"
+
+          if [ "$IMAGE_SIZE" -ge "$MAX_IMAGE_SIZE" ]; then
+            echo "ERROR: Sysupgrade image is larger than the NAND UBI partition"
+            exit 1
+          fi
+
           verify_fit "$IMAGE" rax3000m-sysupgrade
           cp "$IMAGE" "$RELEASE_DIR/"
 
           RECOVERY="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
-            -name '*cmcc_rax3000m*recovery.itb' -print -quit || true)"
+            -name 'immortalwrt-mediatek-filogic-cmcc_rax3000m-recovery.itb' \
+            -print -quit || true)"
 
           if [ -n "$RECOVERY" ]; then
             verify_fit "$RECOVERY" rax3000m-recovery
@@ -832,7 +685,8 @@ jobs:
           fi
 
           MANIFEST="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
-            -name '*cmcc_rax3000m.manifest' -print -quit || true)"
+            -name 'immortalwrt-mediatek-filogic-cmcc_rax3000m.manifest' \
+            -print -quit || true)"
 
           if [ -n "$MANIFEST" ]; then
             cp "$MANIFEST" "$RELEASE_DIR/"
@@ -843,7 +697,7 @@ jobs:
           git rev-parse HEAD > "$RELEASE_DIR/source-commit.txt"
 
           printf '%s\n' \
-            "tfnhui/immortalwrt-mt798x-25.12 25.12.4 cutoff + MTK feeds" \
+            "tfnhui/immortalwrt-mt798x-25.12 at OpenWrt 25.12.4 base + MTK feeds" \
             > "$RELEASE_DIR/immortalwrt-source-info.txt"
 
           cd "$RELEASE_DIR"
@@ -855,37 +709,41 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: RAX3000M-ImmortalWrt-25.12.4-Build-4-NAND-WARP-Fixed
+          name: RAX3000M-ImmortalWrt-25.12-NAND-WARP-Fixed
           path: release/*
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish Build 4 release
+      - name: Publish NAND release
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-4-${{ github.run_number }}
-          name: Build 4 RAX3000M ImmortalWrt 25.12.4 NAND WARP Fixed
+          tag_name: rax3000m-nand-${{ github.run_number }}
+          name: RAX3000M NAND ImmortalWrt 25.12 (OpenWrt 25.12.4 base)
           body: |
             Source: tfnhui/immortalwrt-mt798x-25.12
             Commit: 5682ac8787f65e56a2d6555440a687535f59531b
-            Device: CMCC RAX3000M NAND.
+            Device: CMCC RAX3000M NAND only.
 
-            Uses the MT7981 base defconfig and preserves the MTK driver
-            configuration, including WARP version 2 and MT7981 chipset.
+            Uses the MT7981 base defconfig with the official
+            mt7981b-cmcc-rax3000m-nand.dtso overlay.
 
-            Conninfra configuration is checked before compilation.
-            Conninfra, WARP and MTK Wi-Fi are compiled through the
-            normal main build dependency sequence.
+            The eMMC overlay is not included. The sysupgrade FIT
+            embedded Device Tree is checked for SPI NAND, the expected
+            NAND partition layout, and the UBI rootdisk volume.
 
-            The sysupgrade FIT embedded Device Tree is checked for
-            SPI NAND and expected NAND partition labels.
+            The sysupgrade image size is checked against the NAND UBI
+            partition size before publishing.
+
+            MTK driver configuration is preserved, including WARP
+            version 2 and the MT7981 chipset. Conninfra is checked
+            before compilation.
 
             Included: MTK Wi-Fi, MTK Wi-Fi configuration, OpenClash
             Yogxx v0.47.156, TinyFM, Tailscale Community, Fildunsky
-            5G Modem, Netmonitor and Carbon theme.
+            5G Modem, Netmonitor, and Carbon theme.
 
             Excluded: Speedtest Onyx, Nikki, WOL, Samba4, Bandix,
-            LuCI OpenVPN Server and Argon theme.
+            LuCI OpenVPN Server, and Argon theme.
           files: release/*
           generate_release_notes: true
