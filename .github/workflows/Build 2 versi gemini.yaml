@@ -9,7 +9,7 @@ permissions:
 env:
   SOURCE_REPO: https://github.com/tfnhui/immortalwrt-mt798x-25.12.git
   SOURCE_COMMIT: 5682ac8787f65e56a2d6555440a687535f59531b
-  CCACHE_DIR: /home/runner/.ccache
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_MAXSIZE: 5G
   MAKE_JOBS: 4
 
@@ -22,16 +22,6 @@ jobs:
       - name: Checkout workflow repository
         uses: actions/checkout@v4
 
-      - name: Free disk space
-        uses: easimon/maximize-build-space@master
-        with:
-          root-reserve-mb: 8192
-          swap-size-mb: 4096
-          remove-dotnet: true
-          remove-android: true
-          remove-haskell: true
-          remove-codeql: true
-
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -43,12 +33,27 @@ jobs:
             ccache xsltproc device-tree-compiler u-boot-tools \
             libelf-dev libxml-parser-perl rename time
 
+
+      - name: Clean APT cache before disk optimization
+        run: |
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+
+      - name: Free disk space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 8192
+          swap-size-mb: 4096
+          remove-dotnet: true
+          remove-android: true
+          remove-haskell: true
+          remove-codeql: true
       # Restore compiler cache between runs. A unique save key lets each
       # successful run refresh the cache; restore-keys reuse the latest cache.
       - name: Restore ccache
         uses: actions/cache@v4
         with:
-          path: ~/.ccache
+          path: .ccache
           key: ${{ runner.os }}-rax3000m-build4-ccache-${{ github.run_id }}
           restore-keys: |
             ${{ runner.os }}-rax3000m-build4-ccache-
