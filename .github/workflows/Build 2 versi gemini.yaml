@@ -226,19 +226,39 @@ jobs:
           test -f "$GITHUB_WORKSPACE/$CONFIG_FILE"
           cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
 
-          # Force the CMCC RAX3000M profile to use the NAND overlay only.
+          # Set only the RAX3000M common device block to its NAND overlay.
           python3 - <<'PY'
           from pathlib import Path
-          p = Path("target/linux/mediatek/image/filogic.mk")
-          s = p.read_text()
-          old = "DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-emmc mt7981b-cmcc-rax3000m-nand"
-          new = "DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand"
-          if s.count(old) != 1:
-              raise SystemExit("Expected RAX3000M common overlay declaration was not found exactly once")
-          s = s.replace(old, new, 1)
+          import re
 
-          p.write_text(s)
-          print("RAX3000M uses NAND overlay and NAND boot artifacts only.")
+          path = Path("target/linux/mediatek/image/filogic.mk")
+          source = path.read_text()
+
+          start = source.find("define Device/cmcc_rax3000m_common")
+          if start < 0:
+              raise SystemExit("ERROR: RAX3000M common device definition not found.")
+
+          next_device = re.search(r"(?m)^define Device/", source[start + 1:])
+          end = start + 1 + next_device.start() if next_device else len(source)
+          block = source[start:end]
+
+          pattern = re.compile(r"(?m)^([ \t]*)DEVICE_DTS_OVERLAY[ \t]*:=.*$")
+          matches = list(pattern.finditer(block))
+          if len(matches) != 1:
+              print("RAX3000M common device block:")
+              print(block)
+              raise SystemExit("ERROR: expected exactly one overlay assignment in RAX3000M block.")
+
+          block = pattern.sub(
+              r"\g<1>DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand",
+              block,
+              count=1
+          )
+          source = source[:start] + block + source[end:]
+          path.write_text(source)
+
+          print("Configured RAX3000M NAND overlay only:")
+          print(pattern.search(block).group(0))
           PY
 
           # Keep source's native DT overlay integration. Do not hand-merge DTS nodes.
@@ -347,8 +367,23 @@ jobs:
           grep -q '^CONFIG_LINUX_6_12=y$' .config
           grep -q '^CONFIG_MTK_CONNINFRA_APSOC=y$' .config
           grep -q '^CONFIG_MTK_CONNINFRA_APSOC_MT7981=y$' .config
-          grep -q 'DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand' \
-            target/linux/mediatek/image/filogic.mk
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          source = Path("target/linux/mediatek/image/filogic.mk").read_text()
+          start = source.find("define Device/cmcc_rax3000m_common")
+          if start < 0:
+              raise SystemExit("RAX3000M device definition missing")
+          next_device = re.search(r"(?m)^define Device/", source[start + 1:])
+          end = start + 1 + next_device.start() if next_device else len(source)
+          block = source[start:end]
+          if not re.search(
+              r"(?m)^\\s*DEVICE_DTS_OVERLAY\\s*:=\\s*mt7981b-cmcc-rax3000m-nand\\s*$",
+              block
+          ):
+              raise SystemExit("RAX3000M is not configured with NAND overlay only")
+          print("Verified: RAX3000M NAND overlay only.")
+          PY
           echo "===== FINAL SOURCE ====="
           git log -1 --format='%H %s'
           echo "===== CONFIG SUMMARY ====="
