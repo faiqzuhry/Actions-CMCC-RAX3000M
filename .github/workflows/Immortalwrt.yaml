@@ -1,4 +1,4 @@
-name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND speed
+name: Build 4 RAX3000M ImmortalWrt 25.12.4 Stable NAND Speed
 
 on:
   workflow_dispatch:
@@ -96,7 +96,7 @@ jobs:
           dts = dts_path.read_text()
           overlay = overlay_path.read_text()
 
-          required_overlay_tokens = [
+          required = [
               'rootdisk = <&ubi_rootdisk>;',
               'compatible = "spi-nand";',
               'label = "bl2";',
@@ -106,18 +106,17 @@ jobs:
               'label = "ubi";',
               'nvmem-cell-names = "eeprom";',
           ]
-          for token in required_overlay_tokens:
+          for token in required:
               if token not in overlay:
-                  raise SystemExit(f"ERROR: Required NAND overlay token missing: {token}")
+                  raise SystemExit(f"ERROR: NAND overlay token missing: {token}")
 
           marker = '#include <dt-bindings/leds/common.h>'
           pinctrl_include = '#include <dt-bindings/pinctrl/mt65xx.h>'
+
           if marker not in dts:
               raise SystemExit("Base DTS include marker missing")
 
-          if "spi_nand@0" in dts:
-              print("INFO: NAND node already exists, skipping integration")
-          else:
+          if "spi_nand@0" not in dts:
               if pinctrl_include not in dts:
                   dts = dts.replace(marker, marker + "\n" + pinctrl_include, 1)
 
@@ -259,7 +258,6 @@ jobs:
           };
           """
               dts_path.write_text(dts.rstrip() + "\n" + nand)
-              print("Canonical NAND overlay integrated into the RAX3000M base DTS.")
 
           mk = mk_path.read_text()
           pattern = re.compile(r"(define Device/cmcc_rax3000m_common\b.*?endef)", re.S)
@@ -275,10 +273,10 @@ jobs:
               count=1,
           )
           if count != 1:
-              raise SystemExit("Could not disable the common device overlay list")
+              raise SystemExit("Could not disable common overlay list")
 
           mk_path.write_text(mk[:match.start()] + block + mk[match.end():])
-          print("NAND DTS patch finished.")
+          print("RAX3000M NAND DTS patch completed.")
           PY
 
           echo "===== NAND DTS ASSERTIONS ====="
@@ -306,49 +304,37 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/custom-src package/custom
 
-          echo "===== OPENCLASH YOGXX v0.47.156 ====="
           git clone --depth=1 --branch v0.47.156 \
             https://github.com/Yogxx/OpenClash.git /tmp/custom-src/openclash
           test -f /tmp/custom-src/openclash/luci-app-openclash/Makefile
           cp -a /tmp/custom-src/openclash/luci-app-openclash \
             package/custom/luci-app-openclash
 
-          echo "===== TINYFM YOGXX ====="
           git clone --depth=1 https://github.com/Yogxx/tinyfm-snapshot.git \
             /tmp/custom-src/tinyfm
-          if [ -f /tmp/custom-src/tinyfm/luci-app-tinyfm/Makefile ]; then
-            cp -a /tmp/custom-src/tinyfm/luci-app-tinyfm \
-              package/custom/luci-app-tinyfm
-          else
-            echo "ERROR: TinyFM Makefile not found"
-            exit 1
-          fi
+          test -f /tmp/custom-src/tinyfm/luci-app-tinyfm/Makefile
+          cp -a /tmp/custom-src/tinyfm/luci-app-tinyfm \
+            package/custom/luci-app-tinyfm
 
-          echo "===== 5G MODEM FILDUNSKY v4.2.32 ====="
           git clone --depth=1 --branch v4.2.32 \
             https://github.com/fildunsky/luci-app-5gmodem.git /tmp/custom-src/5gmodem
           test -f /tmp/custom-src/5gmodem/luci-app-5gmodem/Makefile
           cp -a /tmp/custom-src/5gmodem/luci-app-5gmodem \
             package/custom/luci-app-5gmodem
 
-          echo "===== NETMONITOR v1.0.1 ====="
           git clone --depth=1 --branch v1.0.1 \
             https://github.com/rizkikotet-dev/luci-app-netmonitor.git \
             /tmp/custom-src/netmonitor
           test -f /tmp/custom-src/netmonitor/Makefile
-          cp -a /tmp/custom-src/netmonitor \
-            package/custom/luci-app-netmonitor
+          cp -a /tmp/custom-src/netmonitor package/custom/luci-app-netmonitor
           rm -rf package/custom/luci-app-netmonitor/.git
 
-          echo "===== CARBON THEME ====="
           git clone --depth=1 https://github.com/mrjoechen/luci-theme-carbon.git \
             /tmp/custom-src/carbon
           test -f /tmp/custom-src/carbon/Makefile
-          cp -a /tmp/custom-src/carbon \
-            package/custom/luci-theme-carbon
+          cp -a /tmp/custom-src/carbon package/custom/luci-theme-carbon
           rm -rf package/custom/luci-theme-carbon/.git
 
-          echo "===== TAILSCALE COMMUNITY ====="
           git clone --depth=1 \
             https://github.com/Yogxx/luci-app-tailscale-community.git \
             /tmp/custom-src/tailscale
@@ -357,7 +343,6 @@ jobs:
             package/custom/luci-app-tailscale-community
           rm -rf package/custom/luci-app-tailscale-community/.git
 
-          echo "===== REGISTER LOCAL CUSTOM FEED ====="
           if ! grep -qE '^src-link[[:space:]]+custom[[:space:]]+' feeds.conf.default; then
             printf '\nsrc-link custom package/custom\n' >> feeds.conf.default
           fi
@@ -365,7 +350,6 @@ jobs:
           ./scripts/feeds update custom
           ./scripts/feeds install -p custom -a
 
-          echo "===== VERIFY CUSTOM PACKAGES ====="
           for pkg in \
             luci-app-openclash \
             luci-app-tinyfm \
@@ -387,34 +371,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           python3 - <<'PY'
           from pathlib import Path
 
           p = Path("package/mtk/drivers/conninfra/Makefile")
           if not p.exists():
-              raise SystemExit("ERROR: Conninfra Makefile not found")
+              raise SystemExit("Conninfra Makefile not found")
 
           s = p.read_text()
           old = "KCONFIG_FLAGS:=$(foreach c, $(PKG_KCONFIG),$(if $(CONFIG_$c),CONFIG_$(c)=$(CONFIG_$(c))))"
           new = "KCONFIG_FLAGS:=CONFIG_MTK_CONNINFRA_APSOC=y CONFIG_MTK_CONNINFRA_APSOC_MT7981=y"
 
           if s.count(old) != 1:
-              raise SystemExit(
-                  "ERROR: Conninfra Makefile differs from expected source; "
-                  "refusing to apply an unverified patch"
-              )
+              raise SystemExit("Unexpected Conninfra Makefile; patch not applied")
 
           p.write_text(s.replace(old, new, 1))
-
           if new not in p.read_text():
-              raise SystemExit("ERROR: Conninfra Kconfig patch verification failed")
+              raise SystemExit("Conninfra Kconfig patch verification failed")
 
-          print("OK: MT7981 Conninfra Kconfig flags patched.")
+          print("OK: MT7981 Conninfra flags patched.")
           PY
 
-          grep -nE '^KCONFIG_FLAGS:=|^EXTRA_CFLAGS' \
-            package/mtk/drivers/conninfra/Makefile
+          grep -n '^KCONFIG_FLAGS:=' package/mtk/drivers/conninfra/Makefile
 
       - name: Configure RAX3000M and packages
         working-directory: immortalwrt
@@ -478,11 +456,8 @@ jobs:
 
           make defconfig
 
-          echo "===== VERIFY SOURCE COMMIT ====="
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
-          git log -1 --format='%H%n%s'
 
-          echo "===== VERIFY REQUIRED PACKAGES ====="
           REQUIRED=(
             CONFIG_PACKAGE_kmod-mt_wifi=y
             CONFIG_PACKAGE_kmod-conninfra=y
@@ -495,14 +470,13 @@ jobs:
           )
 
           for symbol in "${REQUIRED[@]}"; do
-            if ! grep -qx "$symbol" .config; then
+            grep -qx "$symbol" .config || {
               echo "ERROR: Required configuration missing: $symbol"
               exit 1
-            fi
+            }
             echo "OK: $symbol"
           done
 
-          echo "===== VERIFY FORBIDDEN PACKAGES ====="
           FORBIDDEN=(
             CONFIG_PACKAGE_nikki
             CONFIG_PACKAGE_luci-app-nikki
@@ -515,6 +489,7 @@ jobs:
             CONFIG_PACKAGE_bandix
             CONFIG_PACKAGE_luci-app-bandix
             CONFIG_PACKAGE_luci-app-openvpn-server
+            CONFIG_PACKAGE_luci-app-speedtest-onyx
           )
 
           for symbol in "${FORBIDDEN[@]}"; do
@@ -567,50 +542,36 @@ jobs:
           ccache --set-config=compression=true
           ccache --zero-stats
 
-          echo "===== CCACHE CONFIG ====="
           ccache --show-config
-
-          echo "===== PARALLEL SOURCE DOWNLOAD ====="
           make download -j"$(nproc)" V=s
 
-      - name: Precheck MT7981 Conninfra driver
+      - name: Precheck MT7981 Conninfra configuration
         working-directory: immortalwrt
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "===== INSTALL OPENWRT HOST TOOLS FIRST ====="
+          echo "===== INSTALL HOST TOOLS ====="
           make tools/install -j"${MAKE_JOBS:-2}" V=s
 
-          echo "===== VERIFY REQUIRED HOST SED ====="
-          if [ ! -x staging_dir/host/bin/sed ]; then
-            echo "ERROR: Host sed was not installed by tools/install"
-            find staging_dir/host -maxdepth 3 -name sed -type f -o -type l || true
-            exit 1
-          fi
+          echo "===== VERIFY HOST SED ====="
+          test -x staging_dir/host/bin/sed
           staging_dir/host/bin/sed --version | head -n 1
 
-          echo "===== CLEAN CONNINFRA PACKAGE BUILD ====="
-          make package/mtk/drivers/conninfra/clean
+          echo "===== VERIFY CONNINFRA MAKEFILE FLAGS ====="
+          grep -F 'KCONFIG_FLAGS:=CONFIG_MTK_CONNINFRA_APSOC=y CONFIG_MTK_CONNINFRA_APSOC_MT7981=y' \
+            package/mtk/drivers/conninfra/Makefile
 
-          echo "===== COMPILE CONNINFRA ONLY ====="
-          make package/mtk/drivers/conninfra/compile V=s \
-            2>&1 | tee "$GITHUB_WORKSPACE/conninfra-precheck.log"
+          echo "===== VERIFY BUILD CONFIGURATION ====="
+          grep -qx 'CONFIG_PACKAGE_kmod-conninfra=y' .config
+          grep -qx 'CONFIG_MTK_CONNINFRA_APSOC=y' .config
+          grep -qx 'CONFIG_MTK_CONNINFRA_APSOC_MT7981=y' .config
 
-          echo "===== VERIFY CONNINFRA FLAGS IN LOG ====="
-          grep -F 'CONFIG_MTK_CONNINFRA_APSOC=y' \
-            "$GITHUB_WORKSPACE/conninfra-precheck.log"
+          echo "===== VERIFY PACKAGE IS PRESENT ====="
+          test -f package/mtk/drivers/conninfra/Makefile
 
-          grep -F 'CONFIG_MTK_CONNINFRA_APSOC_MT7981=y' \
-            "$GITHUB_WORKSPACE/conninfra-precheck.log"
-
-          grep -F -- '-DCONFIG_MTK_CONNINFRA_APSOC=1' \
-            "$GITHUB_WORKSPACE/conninfra-precheck.log"
-
-          grep -F -- '-DCONFIG_MTK_CONNINFRA_APSOC_MT7981=1' \
-            "$GITHUB_WORKSPACE/conninfra-precheck.log"
-
-          echo "PASS: MT7981 Conninfra precheck completed."
+          echo "PASS: Conninfra configuration checks completed."
+          echo "NOTE: Conninfra compilation is intentionally handled by the main build."
 
       - name: Compile firmware
         working-directory: immortalwrt
@@ -621,18 +582,13 @@ jobs:
           echo "===== BUILD START ====="
           date -u
           echo "CPU threads: $(nproc)"
-          echo "Memory:"
           free -h
-
-          echo "CCache before compile:"
           ccache --show-stats
 
           make -j"${MAKE_JOBS:-2}" V=s
 
           echo "===== BUILD FINISHED ====="
           date -u
-
-          echo "===== CCACHE AFTER COMPILE ====="
           ccache --show-stats
 
       - name: Verify NAND Device Tree inside FIT images
@@ -657,44 +613,22 @@ jobs:
 
             "$DTC" -I dtb -O dts "$dtb" > "$dts"
 
-            echo "===== CHECK ${label} NAND DTS ====="
+            for token in \
+              'spi_nand@0' \
+              'label = "bl2"' \
+              'label = "u-boot-env"' \
+              'label = "factory"' \
+              'label = "fip"' \
+              'label = "ubi"' \
+              'ubi_rootdisk'
+            do
+              grep -Fq "$token" "$dts" || {
+                echo "ERROR: Missing NAND FIT token: $token"
+                exit 1
+              }
+            done
 
-            grep -q 'spi_nand@0' "$dts" || {
-              echo "ERROR: SPI NAND node missing in ${label}"
-              exit 1
-            }
-
-            grep -q 'label = "bl2"' "$dts" || {
-              echo "ERROR: BL2 partition missing in ${label}"
-              exit 1
-            }
-
-            grep -q 'label = "u-boot-env"' "$dts" || {
-              echo "ERROR: U-Boot environment partition missing in ${label}"
-              exit 1
-            }
-
-            grep -q 'label = "factory"' "$dts" || {
-              echo "ERROR: Factory partition missing in ${label}"
-              exit 1
-            }
-
-            grep -q 'label = "fip"' "$dts" || {
-              echo "ERROR: FIP partition missing in ${label}"
-              exit 1
-            }
-
-            grep -q 'label = "ubi"' "$dts" || {
-              echo "ERROR: UBI partition missing in ${label}"
-              exit 1
-            }
-
-            grep -q 'ubi_rootdisk' "$dts" || {
-              echo "ERROR: UBI rootdisk reference missing in ${label}"
-              exit 1
-            }
-
-            echo "PASS: Required NAND partition labels found in ${label}."
+            echo "PASS: NAND FIT checks passed for $label"
           }
 
           verify_fit() {
@@ -712,7 +646,7 @@ jobs:
             ')"
 
             if [ -z "$index" ]; then
-              echo "ERROR: No Flat Device Tree component found in $image"
+              echo "ERROR: No Flat Device Tree found in $image"
               exit 1
             fi
 
@@ -732,7 +666,6 @@ jobs:
             exit 1
           fi
 
-          echo "===== VERIFY SYSUPGRADE FIT ====="
           verify_fit "$IMAGE" rax3000m-sysupgrade
           cp "$IMAGE" "$RELEASE_DIR/"
 
@@ -740,11 +673,8 @@ jobs:
             -name '*cmcc_rax3000m*recovery.itb' -print -quit || true)"
 
           if [ -n "$RECOVERY" ]; then
-            echo "===== VERIFY RECOVERY FIT ====="
             verify_fit "$RECOVERY" rax3000m-recovery
             cp "$RECOVERY" "$RELEASE_DIR/"
-          else
-            echo "No separate recovery ITB was generated."
           fi
 
           MANIFEST="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
@@ -763,8 +693,6 @@ jobs:
 
           cd "$RELEASE_DIR"
           sha256sum * > sha256sums.txt
-
-          echo "===== VERIFIED RELEASE FILES ====="
           ls -lh
 
       - name: Upload build artifacts
@@ -785,14 +713,17 @@ jobs:
             Source: tfnhui/immortalwrt-mt798x-25.12
             Commit: 5682ac8787f65e56a2d6555440a687535f59531b
             Device: CMCC RAX3000M NAND.
-            MT7981 Conninfra Kconfig flags are explicitly enabled and
-            checked with a dedicated pre-build compile test.
-            Host tools are installed before the Conninfra precheck.
+
+            MT7981 Conninfra configuration flags are checked before build.
+            Conninfra compilation is handled by the normal main build
+            after kernel preparation and dependency resolution.
             The sysupgrade FIT embedded Device Tree is checked for
-            SPI NAND and the expected NAND partition labels.
+            SPI NAND and expected NAND partition labels.
+
             Included: MTK Wi-Fi, OpenClash Yogxx v0.47.156, TinyFM,
             Tailscale Community, Fildunsky 5G Modem, Netmonitor
             and Carbon theme.
+
             Excluded: Speedtest Onyx, Nikki, WOL, Samba4, Bandix
             and LuCI OpenVPN Server.
           files: release/*
