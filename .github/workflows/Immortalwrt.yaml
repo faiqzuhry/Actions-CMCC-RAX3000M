@@ -561,14 +561,34 @@ jobs:
           test -x staging_dir/host/bin/sed
           staging_dir/host/bin/sed --version | head -n 1
 
-      - name: Precheck WARP and mt_wifi
+      - name: Prepare target toolchain and precheck drivers
         working-directory: immortalwrt
         shell: bash
         run: |
           set -euo pipefail
 
+          echo "===== VERIFY WARP PATCH ====="
           grep -F 'KBUILD_MODPOST_WARN=1' \
             package/mtk/drivers/warp/Makefile
+
+          echo "===== BUILD TARGET TOOLCHAIN ====="
+          make toolchain/install -j"${MAKE_JOBS}" V=s
+
+          echo "===== BUILD LIBC / LIBGCC PACKAGE ====="
+          make package/libs/toolchain/compile V=s
+
+          LIBGCC="$(
+            find staging_dir/toolchain-aarch64_cortex-a53_gcc-14.3.0_musl/lib \
+              -name 'libgcc_s.so*' -print -quit
+          )"
+
+          if [ -z "$LIBGCC" ]; then
+            echo "ERROR: libgcc_s.so was not produced by the toolchain build."
+            find staging_dir/toolchain-aarch64_cortex-a53_gcc-14.3.0_musl -maxdepth 3 -type f | head -n 50 || true
+            exit 1
+          fi
+
+          echo "OK: $LIBGCC"
 
           echo "===== PRECHECK WARP ====="
           make package/mtk/drivers/warp/compile V=s
@@ -576,7 +596,7 @@ jobs:
           echo "===== PRECHECK MT_WIFI ====="
           make package/mtk/drivers/mt_wifi/compile V=s
 
-          echo "PASS: WARP and mt_wifi compiled successfully."
+          echo "PASS: toolchain, WARP and mt_wifi compiled successfully."
 
       - name: Compile firmware
         working-directory: immortalwrt
