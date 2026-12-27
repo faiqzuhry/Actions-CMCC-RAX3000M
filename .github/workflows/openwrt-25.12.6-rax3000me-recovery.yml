@@ -1,0 +1,269 @@
+
+name: OpenWrt 25.12.6 - RAX3000Me NAND Recovery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rax3000me-nand-recovery
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk gcc-multilib \
+            gettext git libncurses-dev libssl-dev python3 \
+            python3-setuptools rsync unzip zlib1g-dev file wget \
+            curl libelf-dev device-tree-compiler u-boot-tools
+
+      - name: Download official OpenWrt 25.12.6
+        run: |
+          git clone --depth 1 --branch v25.12.6 \
+            https://github.com/openwrt/openwrt.git openwrt
+          cd openwrt
+          echo "SOURCE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Update feeds
+        working-directory: openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure RAX3000M / RAX3000Me
+        working-directory: openwrt
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y
+          EOF
+
+          make defconfig
+
+          grep -E \
+            'CONFIG_TARGET_mediatek|CONFIG_TARGET_ROOTFS_INITRAMFS' \
+            .config || true
+
+      - name: Download package sources
+        working-directory: openwrt
+        run: |
+          make download -j4
+
+      - name: Build official firmware and recovery
+        working-directory: openwrt
+        run: |
+          make -j4 V=s
+
+      - name: Install FIT inspection tools
+        run: |
+          sudo apt-get install -y u-boot-tools device-tree-compiler
+
+      - name: Locate and inspect official recovery FIT
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+
+          RECOVERY="$(find bin/targets/mediatek/filogic \
+            -type f \
+            -name '*cmcc_rax3000m-initramfs-recovery.itb' \
+            -print -quit)"
+
+          test -n "$RECOVERY"
+          test -s "$RECOVERY"
+
+          mkdir -p "$GITHUB_WORKSPACE/work"
+          cp "$RECOVERY" "$GITHUB_WORKSPACE/work/original.itb"
+
+          cd "$GITHUB_WORKSPACE/work"
+
+          dumpimage -l original.itb | tee fit-list.txt
+
+          get_index() {
+            local image_name="$1"
+            sed -nE \
+              "s/^ Image ([0-9]+) \\(${image_name}\\)$/\\1/p" \
+              fit-list.txt | head -n1
+          }
+
+          KERNEL_INDEX="$(get_index 'kernel-1')"
+          INITRD_INDEX="$(get_index 'initrd-1')"
+          BASE_INDEX="$(get_index 'fdt-1')"
+          NAND_INDEX="$(get_index 'fdt-mt7981b-cmcc-rax3000m-nand')"
+
+          test -n "$KERNEL_INDEX"
+          test -n "$INITRD_INDEX"
+          test -n "$BASE_INDEX"
+          test -n "$NAND_INDEX"
+
+          echo "Kernel FIT index: $KERNEL_INDEX"
+          echo "Initrd FIT index: $INITRD_INDEX"
+          echo "Base DTB FIT index: $BASE_INDEX"
+          echo "NAND overlay FIT index: $NAND_INDEX"
+
+          dumpimage -T flat_dt -p "$KERNEL_INDEX" \
+            -o kernel.bin original.itb
+
+          dumpimage -T flat_dt -p "$INITRD_INDEX" \
+            -o initrd.bin original.itb
+
+          dumpimage -T flat_dt -p "$BASE_INDEX" \
+            -o base.dtb original.itb
+
+          dumpimage -T flat_dt -p "$NAND_INDEX" \
+            -o nand.dtbo original.itb
+
+          test -s kernel.bin
+          test -s initrd.bin
+          test -s base.dtb
+          test -s nand.dtbo
+
+      - name: Merge NAND device tree overlay
+        working-directory: work
+        run: |
+          set -euo pipefail
+
+          fdtoverlay \
+            -i base.dtb \
+            -o rax3000me-nand.dtb \
+            nand.dtbo
+
+          fdtdump rax3000me-nand.dtb > merged-dtb.txt
+
+          grep -q 'spi_nand@0' merged-dtb.txt
+          grep -q 'eeprom@0' merged-dtb.txt
+          grep -q 'u-boot-env' merged-dtb.txt
+          grep -q 'factory' merged-dtb.txt
+          grep -q 'fip' merged-dtb.txt
+          grep -q 'ubi' merged-dtb.txt
+
+          echo "NAND overlay merge checks passed."
+
+      - name: Build NAND recovery FIT
+        working-directory: work
+        run: |
+          set -euo pipefail
+
+          cat > recovery.its <<'EOF'
+          /dts-v1/;
+
+          / {
+              description = "OpenWrt 25.12.6 CMCC RAX3000Me NAND Recovery";
+              #address-cells = <1>;
+
+              images {
+                  kernel-1 {
+                      description = "OpenWrt 25.12.6 ARM64 Linux kernel";
+                      data = /incbin/("kernel.bin");
+                      type = "kernel";
+                      arch = "arm64";
+                      os = "linux";
+                      compression = "lzma";
+                      load = <0x44000000>;
+                      entry = <0x44000000>;
+
+                      hash-1 {
+                          algo = "crc32";
+                      };
+
+                      hash-2 {
+                          algo = "sha1";
+                      };
+                  };
+
+                  initrd-1 {
+                      description = "OpenWrt 25.12.6 initramfs";
+                      data = /incbin/("initrd.bin");
+                      type = "ramdisk";
+                      arch = "arm64";
+                      os = "linux";
+
+                      hash-1 {
+                          algo = "crc32";
+                      };
+
+                      hash-2 {
+                          algo = "sha1";
+                      };
+                  };
+
+                  fdt-1 {
+                      description = "CMCC RAX3000Me NAND device tree";
+                      data = /incbin/("rax3000me-nand.dtb");
+                      type = "flat_dt";
+                      arch = "arm64";
+                      compression = "none";
+                      load = <0x43f00000>;
+
+                      hash-1 {
+                          algo = "crc32";
+                      };
+
+                      hash-2 {
+                          algo = "sha1";
+                      };
+                  };
+              };
+
+              configurations {
+                  default = "config-1";
+
+                  config-1 {
+                      description = "CMCC RAX3000Me NAND recovery";
+                      kernel = "kernel-1";
+                      fdt = "fdt-1";
+                      ramdisk = "initrd-1";
+                  };
+              };
+          };
+          EOF
+
+          mkdir -p "$GITHUB_WORKSPACE/output"
+
+          mkimage -f recovery.its \
+            "$GITHUB_WORKSPACE/output/openwrt-25.12.6-rax3000me-nand-recovery.itb"
+
+      - name: Verify final recovery FIT
+        run: |
+          set -euo pipefail
+
+          IMAGE="$GITHUB_WORKSPACE/output/openwrt-25.12.6-rax3000me-nand-recovery.itb"
+
+          test -s "$IMAGE"
+
+          dumpimage -l "$IMAGE" | tee "$GITHUB_WORKSPACE/output/final-fit-list.txt"
+
+          dumpimage -T flat_dt -p 2 \
+            -o "$GITHUB_WORKSPACE/output/verify.dtb" "$IMAGE"
+
+          fdtdump "$GITHUB_WORKSPACE/output/verify.dtb" \
+            > "$GITHUB_WORKSPACE/output/verify-dtb.txt"
+
+          grep -q 'spi_nand@0' "$GITHUB_WORKSPACE/output/verify-dtb.txt"
+          grep -q 'eeprom@0' "$GITHUB_WORKSPACE/output/verify-dtb.txt"
+          grep -q 'ubi' "$GITHUB_WORKSPACE/output/verify-dtb.txt"
+
+          sha256sum "$IMAGE" | tee "$GITHUB_WORKSPACE/output/SHA256SUMS"
+          ls -lh "$IMAGE"
+
+          echo "Recovery FIT structural checks passed."
+
+      - name: Upload NAND recovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-25.12.6-RAX3000Me-NAND-Recovery
+          path: |
+            output/openwrt-25.12.6-rax3000me-nand-recovery.itb
+            output/SHA256SUMS
+            output/final-fit-list.txt
+          if-no-files-found: error
+          retention-days: 30
