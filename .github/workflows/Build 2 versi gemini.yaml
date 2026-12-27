@@ -171,14 +171,6 @@ jobs:
 
           mkdir -p /tmp/custom-src package/custom
 
-          git clone --depth=1 --branch v0.47.156 \
-            https://github.com/Yogxx/OpenClash.git /tmp/custom-src/openclash
-
-          test -f /tmp/custom-src/openclash/luci-app-openclash/Makefile
-
-          cp -a /tmp/custom-src/openclash/luci-app-openclash \
-            package/custom/luci-app-openclash
-
           git clone --depth=1 \
             https://github.com/Yogxx/tinyfm-snapshot.git \
             /tmp/custom-src/tinyfm
@@ -238,7 +230,6 @@ jobs:
           ./scripts/feeds install -p custom -a
 
           for pkg in \
-            luci-app-openclash \
             luci-app-tinyfm \
             luci-app-tailscale-community \
             luci-app-netmonitor \
@@ -253,6 +244,40 @@ jobs:
 
             echo "OK: $pkg"
           done
+
+      - name: Allow deferred WARP Wi-Fi symbols
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("package/mtk/drivers/warp/Makefile")
+
+          if not p.exists():
+              raise SystemExit("WARP Makefile not found")
+
+          s = p.read_text()
+          old = "\t\t$(KERNEL_MAKE_FLAGS) \\\n"
+          new = "\t\t$(KERNEL_MAKE_FLAGS) KBUILD_MODPOST_WARN=1 \\\n"
+
+          if old not in s:
+              raise SystemExit("WARP KERNEL_MAKE_FLAGS line not found")
+
+          if "KBUILD_MODPOST_WARN=1" in s:
+              print("KBUILD_MODPOST_WARN already present.")
+          else:
+              p.write_text(s.replace(old, new, 1))
+              print("KBUILD_MODPOST_WARN enabled for WARP.")
+
+          final = p.read_text()
+          if "KBUILD_MODPOST_WARN=1" not in final:
+              raise SystemExit("WARP modpost patch verification failed")
+          PY
+
+          grep -n 'KBUILD_MODPOST_WARN' package/mtk/drivers/warp/Makefile
 
       - name: Fix MT7981 Conninfra Kconfig flags
         working-directory: immortalwrt
@@ -355,7 +380,6 @@ jobs:
               "",
               "# LuCI and selected applications",
               "CONFIG_PACKAGE_luci=y",
-              "CONFIG_PACKAGE_luci-app-openclash=y",
               "CONFIG_PACKAGE_luci-app-tinyfm=y",
               "CONFIG_PACKAGE_luci-app-tailscale-community=y",
               "CONFIG_PACKAGE_tailscale=y",
@@ -424,7 +448,6 @@ jobs:
             CONFIG_MTK_CONNINFRA_APSOC_MT7981=y
             CONFIG_PACKAGE_luci-app-mtwifi-cfg=y
             CONFIG_PACKAGE_luci-app-turboacc-mtk=y
-            CONFIG_PACKAGE_luci-app-openclash=y
             CONFIG_PACKAGE_luci-app-5gmodem=y
             CONFIG_PACKAGE_luci-app-netmonitor=y
             CONFIG_PACKAGE_luci-theme-carbon=y
@@ -547,6 +570,10 @@ jobs:
           test -x staging_dir/host/bin/sed
           staging_dir/host/bin/sed --version | head -n 1
 
+          echo "===== VERIFY WARP MODPOST PATCH ====="
+          grep -F 'KBUILD_MODPOST_WARN=1' \
+            package/mtk/drivers/warp/Makefile
+
           echo "===== VERIFY CONNINFRA FLAGS ====="
           grep -F 'KCONFIG_FLAGS:=CONFIG_MTK_CONNINFRA_APSOC=y CONFIG_MTK_CONNINFRA_APSOC_MT7981=y' \
             package/mtk/drivers/conninfra/Makefile
@@ -568,7 +595,6 @@ jobs:
           grep -qx 'CONFIG_PACKAGE_kmod-mt_wifi=y' .config
 
           echo "PASS: Conninfra, WARP, WHNAT and MTK Wi-Fi configuration checks completed."
-          echo "NOTE: Driver compilation is handled by the main build."
 
       - name: Compile firmware
         working-directory: immortalwrt
@@ -747,16 +773,19 @@ jobs:
             embedded Device Tree is checked for SPI NAND, the expected
             NAND partition layout, and the UBI rootdisk volume.
 
+            WARP is built with deferred Wi-Fi symbol resolution because
+            warp is compiled before mt_wifi in this source tree. WHNAT
+            support is enabled for MT7981.
+
             The sysupgrade image size is checked against the NAND UBI
             partition size before publishing.
 
             MTK driver configuration is preserved, including WARP
-            version 2, MT7981 chipset, and WHNAT support. Conninfra
-            is checked before compilation.
+            version 2 and the MT7981 chipset.
 
-            Included: MTK Wi-Fi, MTK Wi-Fi configuration, OpenClash
-            Yogxx v0.47.156, TinyFM, Tailscale Community, Fildunsky
-            5G Modem, Netmonitor, and Carbon theme.
+            Included: MTK Wi-Fi, MTK Wi-Fi configuration, TinyFM,
+            Tailscale Community, Fildunsky 5G Modem, Netmonitor, and
+            Carbon theme. OpenClash is omitted from this build.
 
             Excluded: Speedtest Onyx, Nikki, WOL, Samba4, Bandix,
             LuCI OpenVPN Server, and Argon theme.
