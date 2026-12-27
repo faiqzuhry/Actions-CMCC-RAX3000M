@@ -62,16 +62,6 @@ jobs:
             ${{ runner.os }}-rax3000m-final-ccache-
             ${{ runner.os }}-rax3000m-lean-ccache-
 
-      - name: Restore download cache
-        uses: actions/cache/restore@v4
-        with:
-          path: immortalwrt/dl
-          key: ${{ runner.os }}-rax3000m-final-dl-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ runner.os }}-rax3000m-final-dl-${{ env.SOURCE_COMMIT }}-
-            ${{ runner.os }}-rax3000m-final-dl-
-            ${{ runner.os }}-rax3000m-lean-dl-
-
       - name: Clone ImmortalWrt source
         shell: bash
         run: |
@@ -89,6 +79,17 @@ jobs:
           echo "===== SOURCE COMMIT ====="
           git log -1 --oneline
           git rev-parse HEAD
+
+      # Restore this only after cloning: cache extraction may create immortalwrt/.
+      - name: Restore download cache
+        uses: actions/cache/restore@v4
+        with:
+          path: immortalwrt/dl
+          key: ${{ runner.os }}-rax3000m-final-dl-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rax3000m-final-dl-${{ env.SOURCE_COMMIT }}-
+            ${{ runner.os }}-rax3000m-final-dl-
+            ${{ runner.os }}-rax3000m-lean-dl-
 
       - name: Select CMCC RAX3000M NAND overlay
         working-directory: immortalwrt
@@ -635,7 +636,9 @@ jobs:
             > "$RELEASE_DIR/build-info.txt"
 
           cd "$RELEASE_DIR"
-          sha256sum * > sha256sums.txt
+          find . -maxdepth 1 -type f ! -name sha256sums.txt -print0 \
+            | sort -z \
+            | xargs -0 sha256sum > sha256sums.txt
 
           echo "===== RELEASE FILES ====="
           ls -lh
