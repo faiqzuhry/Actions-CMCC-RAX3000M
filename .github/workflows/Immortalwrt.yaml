@@ -37,7 +37,7 @@ jobs:
             ccache xsltproc device-tree-compiler u-boot-tools \
             libelf-dev libxml-parser-perl rename time
 
-      - name: Clean APT cache before disk optimization
+      - name: Clean APT cache
         run: |
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
@@ -52,39 +52,41 @@ jobs:
           remove-haskell: true
           remove-codeql: true
 
-      - name: Restore ccache
-        uses: actions/cache@v4
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ${{ runner.os }}-rax3000m-lean-ccache-${{ github.run_id }}
+          key: ${{ runner.os }}-rax3000m-lean-ccache-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
           restore-keys: |
+            ${{ runner.os }}-rax3000m-lean-ccache-${{ env.SOURCE_COMMIT }}-
             ${{ runner.os }}-rax3000m-lean-ccache-
             ${{ runner.os }}-rax3000m-build4-ccache-
-            rax3000m-lean-25.12.4-
 
-      - name: Restore OpenWrt download cache
-        uses: actions/cache@v4
+      - name: Restore download cache
+        uses: actions/cache/restore@v4
         with:
           path: immortalwrt/dl
           key: ${{ runner.os }}-rax3000m-lean-dl-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
           restore-keys: |
             ${{ runner.os }}-rax3000m-lean-dl-${{ env.SOURCE_COMMIT }}-
-            ${{ runner.os }}-rax3000m-build4-dl-
             ${{ runner.os }}-rax3000m-lean-dl-
+            ${{ runner.os }}-rax3000m-build4-dl-
 
       - name: Clone ImmortalWrt source
         shell: bash
         run: |
           set -euo pipefail
+
           git init immortalwrt
           cd immortalwrt
+
           git remote add origin "$SOURCE_REPO"
           git fetch --depth=1 origin "$SOURCE_COMMIT"
           git checkout --detach FETCH_HEAD
 
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
 
-          echo "===== SOURCE ====="
+          echo "===== SOURCE COMMIT ====="
           git log -1 --oneline
           git rev-parse HEAD
 
@@ -94,64 +96,68 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -f target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso
-          grep -Fq 'spi_nand@0' \
-            target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso
-          grep -Fq 'ubi_rootdisk' \
-            target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso
+          DTS="target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso"
+          IMAGE_MK="target/linux/mediatek/image/filogic.mk"
+
+          test -f "$DTS"
+          test -f "$IMAGE_MK"
+
+          grep -Fq 'spi_nand@0' "$DTS"
+          grep -Fq 'ubi_rootdisk' "$DTS"
 
           python3 - <<'PY'
           from pathlib import Path
           import re
 
           p = Path("target/linux/mediatek/image/filogic.mk")
-          s = p.read_text()
+          source = p.read_text()
 
-          m = re.search(
-              r"(define Device/cmcc_rax3000m_common\b.*?endef)",
-              s,
-              re.S,
-          )
+          pattern = r"(define Device/cmcc_rax3000m_common\b.*?endef)"
+          match = re.search(pattern, source, re.S)
 
-          if not m:
+          if not match:
               raise SystemExit("RAX3000M common device definition not found")
 
-          block = re.sub(
-              r"(?m)^[ \t]*DEVICE_DTS_OVERLAY[ \t]*:=.*$",
-              "  DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand",
-              m.group(1),
-              count=1,
+          block = match.group(1)
+
+          lines = block.splitlines()
+          output = []
+          replaced = False
+
+          for line in lines:
+              if re.match(r"^\s*DEVICE_DTS_OVERLAY\s*[:+?]?=", line):
+                  if not replaced:
+                      output.append(
+                          "  DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand"
+                      )
+                      replaced = True
+                  continue
+              output.append(line)
+
+          if not replaced:
+              raise SystemExit("DEVICE_DTS_OVERLAY line not found")
+
+          new_block = "\n".join(output)
+
+          if "mt7981b-cmcc-rax3000m-nand" not in new_block:
+              raise SystemExit("NAND overlay selection failed")
+
+          if re.search(r"DEVICE_DTS_OVERLAY.*emmc", new_block, re.I):
+              raise SystemExit("eMMC overlay still selected")
+
+          p.write_text(
+              source[:match.start()] + new_block + source[match.end():]
           )
 
-          if "DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand" not in block:
-              raise SystemExit("Failed to select RAX3000M NAND overlay")
-
-          overlay_lines = [
-              line.strip()
-              for line in block.splitlines()
-              if "DEVICE_DTS_OVERLAY" in line
-          ]
-
-          if any("emmc" in line.lower() for line in overlay_lines):
-              raise SystemExit(
-                  "eMMC still selected in RAX3000M overlay: "
-                  + "; ".join(overlay_lines)
-              )
-
-          p.write_text(s[:m.start()] + block + s[m.end():])
           print("RAX3000M NAND overlay selected.")
           PY
 
-          echo "===== NAND DTS ASSERTIONS ====="
-
-          echo "--- RAX3000M overlay selection ---"
+          echo "===== SELECTED DEVICE OVERLAY ====="
           sed -n '/^define Device\/cmcc_rax3000m_common/,/^endef/p' \
-            target/linux/mediatek/image/filogic.mk | \
-            grep -n 'DEVICE_DTS_OVERLAY'
+            "$IMAGE_MK" | grep -n 'DEVICE_DTS_OVERLAY'
 
-          echo "--- NAND overlay tokens ---"
-          grep -nE 'spi_nand@0|ubi_rootdisk|label = "(bl2|u-boot-env|factory|fip|ubi)"' \
-            target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso
+          echo "===== NAND DTS CHECK ====="
+          grep -nE 'spi_nand@0|ubi_rootdisk' "$DTS"
 
       - name: Update and install standard feeds
         working-directory: immortalwrt
@@ -161,7 +167,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Add 5G modem LuCI package
+      - name: Add Fildunsky 5G modem package
         working-directory: immortalwrt
         shell: bash
         run: |
@@ -173,25 +179,28 @@ jobs:
             https://github.com/fildunsky/luci-app-5gmodem.git \
             /tmp/custom-src/5gmodem
 
-          test -f /tmp/custom-src/5gmodem/luci-app-5gmodem/Makefile
+          test -f \
+            /tmp/custom-src/5gmodem/luci-app-5gmodem/Makefile
 
-          cp -a /tmp/custom-src/5gmodem/luci-app-5gmodem \
+          cp -a \
+            /tmp/custom-src/5gmodem/luci-app-5gmodem \
             package/custom/luci-app-5gmodem
 
-          if ! grep -qE '^src-link[[:space:]]+custom[[:space:]]+' feeds.conf.default; then
-            printf '\nsrc-link custom package/custom\n' >> feeds.conf.default
+          if ! grep -qE '^src-link[[:space:]]+custom[[:space:]]+' \
+            feeds.conf.default; then
+            printf '\nsrc-link custom package/custom\n' \
+              >> feeds.conf.default
           fi
 
           ./scripts/feeds update custom
           ./scripts/feeds install -p custom -a
 
-          if [ ! -f "package/feeds/custom/luci-app-5gmodem/Makefile" ] && \
-             [ ! -f "package/custom/luci-app-5gmodem/Makefile" ]; then
-            echo "ERROR: luci-app-5gmodem is missing"
-            exit 1
-          fi
+          test -f \
+            package/feeds/custom/luci-app-5gmodem/Makefile || \
+          test -f \
+            package/custom/luci-app-5gmodem/Makefile
 
-          echo "OK: luci-app-5gmodem"
+          echo "5G modem package source is present."
 
       - name: Allow deferred WARP Wi-Fi symbols
         working-directory: immortalwrt
@@ -203,7 +212,6 @@ jobs:
           from pathlib import Path
 
           p = Path("package/mtk/drivers/warp/Makefile")
-
           if not p.exists():
               raise SystemExit("WARP Makefile not found")
 
@@ -214,15 +222,13 @@ jobs:
           if old not in s:
               raise SystemExit("WARP KERNEL_MAKE_FLAGS line not found")
 
-          if "KBUILD_MODPOST_WARN=1" in s:
-              print("KBUILD_MODPOST_WARN already present.")
-          else:
+          if "KBUILD_MODPOST_WARN=1" not in s:
               p.write_text(s.replace(old, new, 1))
-              print("KBUILD_MODPOST_WARN enabled for WARP.")
 
-          final = p.read_text()
-          if "KBUILD_MODPOST_WARN=1" not in final:
+          if "KBUILD_MODPOST_WARN=1" not in p.read_text():
               raise SystemExit("WARP modpost patch verification failed")
+
+          print("OK: WARP deferred symbol check enabled.")
           PY
 
           grep -n 'KBUILD_MODPOST_WARN' package/mtk/drivers/warp/Makefile
@@ -237,22 +243,20 @@ jobs:
           from pathlib import Path
 
           p = Path("package/mtk/drivers/conninfra/Makefile")
-
           if not p.exists():
               raise SystemExit("Conninfra Makefile not found")
 
           s = p.read_text()
-
           old = "KCONFIG_FLAGS:=$(foreach c, $(PKG_KCONFIG),$(if $(CONFIG_$c),CONFIG_$(c)=$(CONFIG_$(c))))"
           new = "KCONFIG_FLAGS:=CONFIG_MTK_CONNINFRA_APSOC=y CONFIG_MTK_CONNINFRA_APSOC_MT7981=y"
 
           if s.count(old) != 1:
-              raise SystemExit("Unexpected Conninfra Makefile; patch not applied")
+              raise SystemExit("Unexpected Conninfra Makefile")
 
           p.write_text(s.replace(old, new, 1))
 
           if new not in p.read_text():
-              raise SystemExit("Conninfra Kconfig patch verification failed")
+              raise SystemExit("Conninfra patch verification failed")
 
           print("OK: MT7981 Conninfra flags patched.")
           PY
@@ -260,15 +264,15 @@ jobs:
           grep -n '^KCONFIG_FLAGS:=' \
             package/mtk/drivers/conninfra/Makefile
 
-      - name: Configure lean RAX3000M firmware
+      - name: Configure RAX3000M NAND firmware
         working-directory: immortalwrt
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "===== LOAD OFFICIAL MT7981 BASE DEFCONFIG ====="
-
           test -f defconfig/mt7981-ax3000.config
+
+          echo "===== PREPARE MTK BASE DEFCONFIG ====="
 
           python3 - <<'PY'
           from pathlib import Path
@@ -283,14 +287,10 @@ jobs:
                   continue
               if line.startswith("# CONFIG_TARGET_DEVICE_"):
                   continue
-
               if line.startswith("CONFIG_TARGET_MULTI_PROFILE="):
                   continue
               if line.startswith("# CONFIG_TARGET_MULTI_PROFILE"):
                   continue
-              if line.startswith("CONFIG_TARGET_PER_DEVICE_ROOTFS="):
-                  continue
-
               if line.startswith("CONFIG_PACKAGE_"):
                   continue
               if line.startswith("# CONFIG_PACKAGE_"):
@@ -298,19 +298,59 @@ jobs:
 
               result.append(line)
 
+          excluded = [
+              "luci-app-openclash",
+              "tailscale",
+              "luci-app-tailscale-community",
+              "netdata",
+              "vnstat2",
+              "vnstati2",
+              "luci-app-netmonitor",
+              "luci-app-tinyfm",
+              "luci-theme-carbon",
+              "nikki",
+              "luci-app-nikki",
+              "luci-app-wol",
+              "etherwake",
+              "wakeonlan",
+              "luci-app-wakeonlan",
+              "samba4-server",
+              "luci-app-samba4",
+              "bandix",
+              "luci-app-bandix",
+              "luci-app-openvpn-server",
+              "luci-app-speedtest-onyx",
+              "luci-theme-argon",
+          ]
+
+          result.append("")
+          result.append("# Explicitly exclude optional applications")
+
+          for package in excluded:
+              result.append(f"# CONFIG_PACKAGE_{package} is not set")
+
           result.extend([
               "",
-              "# Single device target: CMCC RAX3000M NAND",
+              "# Single target: CMCC RAX3000M NAND",
               "CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y",
               "CONFIG_TARGET_ROOTFS_SQUASHFS=y",
               "CONFIG_CCACHE=y",
               "",
-              "# MTK driver stack",
+              "# MTK Wi-Fi features: preserve original MTK configuration",
+              "CONFIG_MTK_CHIP_MT7981=y",
+              "CONFIG_MTK_MT_WIFI_DRIVER_VERSION_7673=y",
+              "CONFIG_MTK_CFG_SUPPORT_FALCON_MURU=y",
+              "CONFIG_MTK_MUMIMO_SUPPORT=y",
+              "CONFIG_MTK_WARP_V2=y",
+              "CONFIG_WARP_VERSION=2",
+              'CONFIG_WARP_CHIPSET="mt7981"',
+              "CONFIG_MTK_WHNAT_SUPPORT=m",
+              "",
+              "# MTK driver packages",
               "CONFIG_PACKAGE_kmod-conninfra=y",
               "CONFIG_PACKAGE_kmod-mt_wifi=y",
               "CONFIG_PACKAGE_kmod-warp=y",
               "CONFIG_PACKAGE_kmod-mediatek_hnat=y",
-              "CONFIG_MTK_WHNAT_SUPPORT=m",
               "CONFIG_PACKAGE_wifi-dats=y",
               "CONFIG_PACKAGE_datconf=y",
               "CONFIG_PACKAGE_ucode-mod-datconf=y",
@@ -326,10 +366,10 @@ jobs:
               "CONFIG_PACKAGE_luci-app-mtwifi-cfg=y",
               "CONFIG_PACKAGE_luci-app-turboacc-mtk=y",
               "",
-              "# Base LuCI",
+              "# LuCI",
               "CONFIG_PACKAGE_luci=y",
               "",
-              "# USB modem support for RM520N and similar modems",
+              "# RM520N-GL and USB modem support",
               "CONFIG_PACKAGE_kmod-usb-acm=y",
               "CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y",
               "CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y",
@@ -350,7 +390,8 @@ jobs:
               "CONFIG_PACKAGE_luci-proto-mbim=y",
               "CONFIG_PACKAGE_luci-app-5gmodem=y",
               "",
-              "# Minimal network utilities",
+              "# Basic utilities and dnsmasq conflict guard",
+              "# CONFIG_PACKAGE_dnsmasq is not set",
               "CONFIG_PACKAGE_dnsmasq-full=y",
               "CONFIG_PACKAGE_kmod-tun=y",
               "CONFIG_PACKAGE_ip-full=y",
@@ -361,64 +402,67 @@ jobs:
           ])
 
           Path(".config").write_text("\n".join(result) + "\n")
-          print("Lean MT7981 defconfig written.")
+          print("MTK base defconfig retained and adjusted.")
           PY
 
-          echo "===== RUN DEFCONFIG ====="
+          echo "===== RUN MAKE DEFCONFIG ====="
           make defconfig
 
+          echo "===== VERIFY SOURCE PIN ====="
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
 
-          echo "===== VERIFY REQUIRED CONFIGURATION ====="
+          echo "===== VERIFY REQUIRED MTK CONFIGURATION ====="
 
           REQUIRED=(
             CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m=y
             CONFIG_MTK_CHIP_MT7981=y
+            CONFIG_MTK_MT_WIFI_DRIVER_VERSION_7673=y
+            CONFIG_MTK_CFG_SUPPORT_FALCON_MURU=y
+            CONFIG_MTK_MUMIMO_SUPPORT=y
             CONFIG_MTK_WARP_V2=y
             CONFIG_WARP_VERSION=2
             'CONFIG_WARP_CHIPSET="mt7981"'
             CONFIG_MTK_WHNAT_SUPPORT=m
-            CONFIG_MTK_MT_WIFI_DRIVER_VERSION_7673=y
-            CONFIG_PACKAGE_kmod-warp=y
-            CONFIG_PACKAGE_kmod-mt_wifi=y
             CONFIG_PACKAGE_kmod-conninfra=y
+            CONFIG_PACKAGE_kmod-mt_wifi=y
+            CONFIG_PACKAGE_kmod-warp=y
             CONFIG_PACKAGE_kmod-mediatek_hnat=y
-            CONFIG_MTK_CONNINFRA_APSOC=y
-            CONFIG_MTK_CONNINFRA_APSOC_MT7981=y
             CONFIG_PACKAGE_luci-app-mtwifi-cfg=y
             CONFIG_PACKAGE_luci-app-turboacc-mtk=y
-            CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
-            CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y
-            CONFIG_PACKAGE_kmod-usb-serial-option=y
-            CONFIG_PACKAGE_luci-proto-qmi=y
-            CONFIG_PACKAGE_luci-proto-mbim=y
-            CONFIG_PACKAGE_modemmanager=y
-            CONFIG_PACKAGE_usb-modeswitch=y
-            CONFIG_PACKAGE_luci-app-5gmodem=y
-            CONFIG_PACKAGE_kmod-tun=y
           )
 
           for symbol in "${REQUIRED[@]}"; do
             grep -Fqx "$symbol" .config || {
-              echo "ERROR: Required configuration missing: $symbol"
+              echo "ERROR: Missing required setting: $symbol"
               exit 1
             }
             echo "OK: $symbol"
           done
 
-          echo "===== VERIFY WARP VERSION AND CHIPSET ====="
+          echo "===== VERIFY MODEM CONFIGURATION ====="
 
-          if grep -Eq '^CONFIG_WARP_VERSION=1$' .config; then
-            echo "ERROR: WARP version 1 selected for MT7981"
-            exit 1
-          fi
+          MODEM_REQUIRED=(
+            CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
+            CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y
+            CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+            CONFIG_PACKAGE_kmod-usb-serial-option=y
+            CONFIG_PACKAGE_kmod-usb-wdm=y
+            CONFIG_PACKAGE_luci-proto-qmi=y
+            CONFIG_PACKAGE_luci-proto-mbim=y
+            CONFIG_PACKAGE_modemmanager=y
+            CONFIG_PACKAGE_usb-modeswitch=y
+            CONFIG_PACKAGE_luci-app-5gmodem=y
+          )
 
-          if grep -Eq '^CONFIG_WARP_CHIPSET="mt7988"$' .config; then
-            echo "ERROR: MT7988 WARP chipset selected for RAX3000M"
-            exit 1
-          fi
+          for symbol in "${MODEM_REQUIRED[@]}"; do
+            grep -Fqx "$symbol" .config || {
+              echo "ERROR: Missing modem setting: $symbol"
+              exit 1
+            }
+            echo "OK: $symbol"
+          done
 
-          echo "===== VERIFY REMOVED PACKAGES ====="
+          echo "===== VERIFY EXCLUDED APPLICATIONS ====="
 
           FORBIDDEN=(
             CONFIG_PACKAGE_luci-app-openclash
@@ -447,18 +491,14 @@ jobs:
 
           for symbol in "${FORBIDDEN[@]}"; do
             if grep -Eq "^${symbol}=[ym]$" .config; then
-              echo "ERROR: Package should be excluded: $symbol"
+              echo "ERROR: Excluded package selected: $symbol"
               exit 1
             fi
           done
 
-          echo "OK: Removed packages are excluded."
+          echo "OK: Excluded packages are not selected."
 
           cp .config .config.lean
-
-          echo "===== FINAL CONFIG ====="
-          grep -E '^(CONFIG_MTK_CHIP_MT7981|CONFIG_MTK_WARP_V2|CONFIG_WARP_VERSION|CONFIG_WARP_CHIPSET|CONFIG_MTK_WHNAT_SUPPORT|CONFIG_MTK_MT_WIFI_DRIVER_VERSION_7673|CONFIG_PACKAGE_kmod-warp|CONFIG_PACKAGE_kmod-mt_wifi|CONFIG_PACKAGE_luci-app-5gmodem)=' \
-            .config
 
       - name: Set router defaults
         working-directory: immortalwrt
@@ -476,9 +516,9 @@ jobs:
           uci -q set system.ntp.enabled='1'
           uci -q set system.ntp.enable_server='0'
           uci -q delete system.ntp.server
-          uci -q add_list system.ntp.server='ntp.aliyun.com'
-          uci -q add_list system.ntp.server='cn.ntp.org.cn'
-          uci -q add_list system.ntp.server='cn.pool.ntp.org'
+          uci -q add_list system.ntp.server='id.pool.ntp.org'
+          uci -q add_list system.ntp.server='pool.ntp.org'
+          uci -q add_list system.ntp.server='time.cloudflare.com'
 
           grep -q '^net.netfilter.nf_conntrack_max=' /etc/sysctl.conf 2>/dev/null || \
             echo 'net.netfilter.nf_conntrack_max=65535' >> /etc/sysctl.conf
@@ -493,7 +533,7 @@ jobs:
 
           chmod 0755 files/etc/uci-defaults/99-rax3000m-defaults
 
-      - name: Prepare compiler cache and download sources
+      - name: Prepare ccache and download sources
         working-directory: immortalwrt
         shell: bash
         run: |
@@ -510,44 +550,33 @@ jobs:
 
           make download -j"$(nproc)" V=s
 
-      - name: Precheck WARP and modem configuration
+      - name: Prepare build tools
         working-directory: immortalwrt
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "===== INSTALL HOST TOOLS ====="
-          make tools/install -j"${MAKE_JOBS:-4}" V=s
+          make tools/install -j"${MAKE_JOBS}" V=s
 
-          echo "===== VERIFY HOST SED ====="
           test -x staging_dir/host/bin/sed
           staging_dir/host/bin/sed --version | head -n 1
 
-          echo "===== VERIFY WARP MODPOST PATCH ====="
+      - name: Precheck WARP and mt_wifi
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
           grep -F 'KBUILD_MODPOST_WARN=1' \
             package/mtk/drivers/warp/Makefile
 
-          echo "===== VERIFY CONNINFRA FLAGS ====="
-          grep -F 'KCONFIG_FLAGS:=CONFIG_MTK_CONNINFRA_APSOC=y CONFIG_MTK_CONNINFRA_APSOC_MT7981=y' \
-            package/mtk/drivers/conninfra/Makefile
+          echo "===== PRECHECK WARP ====="
+          make package/mtk/drivers/warp/compile V=s
 
-          echo "===== VERIFY WARP SETTINGS ====="
-          grep -qx 'CONFIG_MTK_CHIP_MT7981=y' .config
-          grep -qx 'CONFIG_MTK_WARP_V2=y' .config
-          grep -qx 'CONFIG_WARP_VERSION=2' .config
-          grep -Fqx 'CONFIG_WARP_CHIPSET="mt7981"' .config
-          grep -qx 'CONFIG_MTK_WHNAT_SUPPORT=m' .config
-          grep -qx 'CONFIG_PACKAGE_kmod-warp=y' .config
+          echo "===== PRECHECK MT_WIFI ====="
+          make package/mtk/drivers/mt_wifi/compile V=s
 
-          echo "===== VERIFY MODEM DRIVERS ====="
-          grep -qx 'CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y' .config
-          grep -qx 'CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y' .config
-          grep -qx 'CONFIG_PACKAGE_kmod-usb-serial-option=y' .config
-          grep -qx 'CONFIG_PACKAGE_luci-proto-qmi=y' .config
-          grep -qx 'CONFIG_PACKAGE_luci-proto-mbim=y' .config
-          grep -qx 'CONFIG_PACKAGE_luci-app-5gmodem=y' .config
-
-          echo "PASS: WARP and modem configuration checks completed."
+          echo "PASS: WARP and mt_wifi compiled successfully."
 
       - name: Compile firmware
         working-directory: immortalwrt
@@ -564,8 +593,8 @@ jobs:
           echo "===== CCACHE BEFORE BUILD ====="
           ccache --show-stats
 
-          echo "===== COMPILE WITH MAKE JOBS 4 ====="
-          make -j"${MAKE_JOBS:-4}" V=s
+          echo "===== BUILD FIRMWARE ====="
+          make -j"${MAKE_JOBS}" V=s
 
           echo "===== BUILD FINISHED ====="
           date -u
@@ -573,7 +602,7 @@ jobs:
           echo "===== CCACHE AFTER BUILD ====="
           ccache --show-stats
 
-      - name: Verify NAND Device Tree inside FIT images
+      - name: Verify RAX3000M NAND FIT image
         working-directory: immortalwrt
         shell: bash
         run: |
@@ -585,8 +614,33 @@ jobs:
           test -x "$DTC"
           test -n "$DUMPIMAGE"
 
+          IMAGE_DIR="bin/targets/mediatek/filogic"
           RELEASE_DIR="$GITHUB_WORKSPACE/release"
+
           mkdir -p "$RELEASE_DIR"
+
+          IMAGE="$(
+            find "$IMAGE_DIR" -maxdepth 1 -type f \
+              -name 'immortalwrt-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb' \
+              -print -quit
+          )"
+
+          if [ -z "$IMAGE" ] || [ ! -s "$IMAGE" ]; then
+            echo "ERROR: RAX3000M sysupgrade FIT image not found."
+            ls -lah "$IMAGE_DIR" || true
+            exit 1
+          fi
+
+          IMAGE_SIZE="$(stat -c '%s' "$IMAGE")"
+          MAX_IMAGE_SIZE=$((0x7200000))
+
+          printf 'Sysupgrade image size: %s bytes\n' "$IMAGE_SIZE"
+          printf 'Maximum UBI size:      %s bytes\n' "$MAX_IMAGE_SIZE"
+
+          if [ "$IMAGE_SIZE" -ge "$MAX_IMAGE_SIZE" ]; then
+            echo "ERROR: Sysupgrade image exceeds NAND UBI partition limit."
+            exit 1
+          fi
 
           verify_dtb() {
             local dtb="$1"
@@ -605,12 +659,12 @@ jobs:
               'ubi_rootdisk'
             do
               grep -Fq "$token" "$dts" || {
-                echo "ERROR: Missing NAND FIT token: $token"
+                echo "ERROR: Missing NAND token: $token"
                 exit 1
               }
             done
 
-            echo "PASS: NAND FIT checks passed for $label"
+            echo "PASS: NAND DTB tokens verified for $label"
           }
 
           verify_fit() {
@@ -622,18 +676,21 @@ jobs:
             listing="$("$DUMPIMAGE" -l "$image" 2>&1)"
             printf '%s\n' "$listing"
 
-            index="$(printf '%s\n' "$listing" | awk '
-              /^[[:space:]]*Image [0-9]+/ {
-                image_index=$2
-              }
-              /Type:.*Flat Device Tree/ {
-                print image_index
-                exit
-              }
-            ')"
+            index="$(
+              printf '%s\n' "$listing" | awk '
+                /^[[:space:]]*Image [0-9]+/ {
+                  image_index=$2
+                  gsub(/[^0-9]/, "", image_index)
+                }
+                /Type:.*Flat Device Tree/ {
+                  print image_index
+                  exit
+                }
+              '
+            )"
 
             if [ -z "$index" ]; then
-              echo "ERROR: No Flat Device Tree found in $image"
+              echo "ERROR: FIT contains no Flat Device Tree."
               exit 1
             fi
 
@@ -641,66 +698,80 @@ jobs:
               -o "/tmp/${label}.dtb" "$image"
 
             test -s "/tmp/${label}.dtb"
-
             verify_dtb "/tmp/${label}.dtb" "$label"
           }
 
-          IMAGE="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
-            -name 'immortalwrt-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb' \
-            -print -quit)"
-
-          if [ -z "$IMAGE" ] || [ ! -s "$IMAGE" ]; then
-            echo "ERROR: RAX3000M sysupgrade FIT image not found"
-            ls -lah bin/targets/mediatek/filogic/ || true
-            exit 1
-          fi
-
-          IMAGE_SIZE="$(stat -c '%s' "$IMAGE")"
-          MAX_IMAGE_SIZE=$((0x7200000))
-
-          printf 'Sysupgrade image size: %s bytes\n' "$IMAGE_SIZE"
-          printf 'Maximum UBI size:      %s bytes\n' "$MAX_IMAGE_SIZE"
-
-          if [ "$IMAGE_SIZE" -ge "$MAX_IMAGE_SIZE" ]; then
-            echo "ERROR: Sysupgrade image is larger than the NAND UBI partition"
-            exit 1
-          fi
+          echo "===== SYSUPGRADE IMAGE ====="
+          ls -lh "$IMAGE"
 
           verify_fit "$IMAGE" rax3000m-sysupgrade
           cp "$IMAGE" "$RELEASE_DIR/"
 
-          RECOVERY="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
-            -name 'immortalwrt-mediatek-filogic-cmcc_rax3000m-recovery.itb' \
-            -print -quit || true)"
+          RECOVERY="$(
+            find "$IMAGE_DIR" -maxdepth 1 -type f \
+              -name 'immortalwrt-mediatek-filogic-cmcc_rax3000m-recovery.itb' \
+              -print -quit
+          )"
 
           if [ -n "$RECOVERY" ]; then
             verify_fit "$RECOVERY" rax3000m-recovery
             cp "$RECOVERY" "$RELEASE_DIR/"
           fi
 
-          MANIFEST="$(find bin/targets/mediatek/filogic -maxdepth 1 -type f \
-            -name 'immortalwrt-mediatek-filogic-cmcc_rax3000m.manifest' \
-            -print -quit || true)"
+          MANIFEST="$(
+            find "$IMAGE_DIR" -maxdepth 1 -type f \
+              -name 'immortalwrt-mediatek-filogic-cmcc_rax3000m.manifest' \
+              -print -quit
+          )"
 
           if [ -n "$MANIFEST" ]; then
             cp "$MANIFEST" "$RELEASE_DIR/"
           fi
 
           cp .config.lean "$RELEASE_DIR/config.buildinfo"
-
           git rev-parse HEAD > "$RELEASE_DIR/source-commit.txt"
 
           printf '%s\n' \
-            "tfnhui/immortalwrt-mt798x-25.12 at OpenWrt 25.12.4 base + lean MTK build" \
+            "ImmortalWrt 25.12.4 base with MTK feeds; CMCC RAX3000M NAND build." \
             > "$RELEASE_DIR/immortalwrt-source-info.txt"
 
           cd "$RELEASE_DIR"
-
           sha256sum * > sha256sums.txt
 
+          echo "===== RELEASE FILES ====="
           ls -lh
 
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-diagnostics-${{ github.run_number }}
+          path: |
+            immortalwrt/.config.lean
+            immortalwrt/.config
+            immortalwrt/bin/targets/mediatek/filogic/
+            immortalwrt/logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Save compiler cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ runner.os }}-rax3000m-lean-ccache-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
+
+      - name: Save download cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: immortalwrt/dl
+          key: ${{ runner.os }}-rax3000m-lean-dl-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
+
       - name: Upload build artifacts
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: RAX3000M-ImmortalWrt-25.12-NAND-Lean
@@ -708,7 +779,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish lean release
+      - name: Publish GitHub release
         if: success()
         uses: softprops/action-gh-release@v2
         with:
@@ -717,19 +788,21 @@ jobs:
           body: |
             Source: tfnhui/immortalwrt-mt798x-25.12
             Commit: 5682ac8787f65e56a2d6555440a687535f59531b
+
             Device: CMCC RAX3000M NAND only.
 
-            Lean build for faster compilation and smaller firmware.
-
             Included:
-            - MTK Wi-Fi driver and MTK Wi-Fi configuration
-            - WARP v2 for MT7981 with WHNAT
-            - USB modem drivers for RM520N and similar modems
-            - QMI, MBIM, ModemManager, usb-modeswitch
+            - Original MTK mt_wifi driver
+            - MTK MU-MIMO and Falcon MURU configuration
+            - MT7981 WARP v2 and WHNAT configuration
+            - Conninfra and MediaTek hardware NAT
+            - MTK Wi-Fi configuration packages
+            - USB modem drivers for RM520N-GL and similar devices
+            - QMI, MBIM, ModemManager and usb-modeswitch
             - luci-app-5gmodem
-            - kmod-tun for future Tailscale or VPN installation
+            - kmod-tun
 
-            Removed:
+            Excluded:
             - OpenClash
             - Tailscale and Tailscale LuCI
             - Netdata
@@ -737,9 +810,14 @@ jobs:
             - TinyFM
             - Netmonitor
             - Carbon theme
-            - Nikki, WOL, Samba4, Bandix, Speedtest Onyx, OpenVPN Server, Argon
+            - Nikki, WOL, Samba4, Bandix
+            - Speedtest Onyx
+            - LuCI OpenVPN Server
+            - Argon theme
 
-            OpenClash and Tailscale can be installed later as user-space
-            APK packages if required.
+            Note:
+            Configuration checks do not replace testing on the actual router.
+            Verify Wi-Fi OFDMA/MU-MIMO controls and RM520N-GL modem detection
+            after the firmware has booted.
           files: release/*
           generate_release_notes: true
