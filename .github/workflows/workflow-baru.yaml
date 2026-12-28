@@ -98,7 +98,7 @@ jobs:
           git clone --depth 1 "$SPEEDTEST_REPO" "$src/speedtest"
 
           cp -a "$src/openclash/luci-app-openclash" package/custom/
-          cp -a "$src/tinyfm"     package/custom/luci-app-tinyfm
+          cp -a "$src/tinyfm/luci-app-tinyfm" package/custom/
           cp -a "$src/netmonitor" package/custom/luci-app-netmonitor
           cp -a "$src/carbon"     package/custom/luci-theme-carbon
 
@@ -161,7 +161,7 @@ jobs:
             -e "s/\"DEVICE_cmcc_rax3000m\"/\"DEVICE_$DEVICE\"/" .config
 
           sed -i -E '/^CONFIG_PACKAGE_[^=]*(samba4|luci-app-samba|nikki|bandix|luci-app-wol|luci-app-openvpn-server)[^=]*=/Id' .config
-          sed -i -E '/^CONFIG_PACKAGE_[^=]*(argon|openvpn|hd-idle|netdata|tailscale)[^=]*=/d' .config
+          sed -i -E '/^CONFIG_PACKAGE_[^=]*(argon|openvpn|hd-idle|tailscale)[^=]*=/d' .config
           for pkg in $PACKAGES; do
             echo "CONFIG_PACKAGE_$pkg=y" >> .config
           done
