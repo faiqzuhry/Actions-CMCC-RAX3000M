@@ -116,7 +116,7 @@ jobs:
             -e "s/\"DEVICE_cmcc_rax3000m\"/\"DEVICE_$DEVICE\"/" .config
 
           sed -i -E '/^CONFIG_PACKAGE_[^=]*(samba4|luci-app-samba|nikki|bandix|luci-app-wol|luci-app-openvpn-server)[^=]*=/Id' .config
-          sed -i -E '/^CONFIG_PACKAGE_[^=]*(argon|openvpn|hd-idle|tailscale|openclash|tinyfm)[^=]*=/d' .config
+          sed -i -E '/^CONFIG_PACKAGE_[^=]*(argon|openvpn|hd-idle|tailscale|openclash)[^=]*=/d' .config
           for pkg in $PACKAGES; do
             echo "CONFIG_PACKAGE_$pkg=y" >> .config
           done
