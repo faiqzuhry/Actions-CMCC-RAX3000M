@@ -1,4 +1,3 @@
-
 name: Build 4 RAX3000Me ImmortalWrt 25.12 NAND
 
 on:
@@ -127,98 +126,6 @@ jobs:
           echo "Paket custom:"
           find package/custom -maxdepth 2 -name Makefile -print
 
-      - name: Perbaiki konfigurasi FIT NAND RAX3000Me
-        working-directory: immortalwrt
-        run: |
-          set -e
-
-          python3 - <<'PY'
-          from pathlib import Path
-
-          path = Path("scripts/mkits.sh")
-          source = path.read_text()
-
-          marker = "# Create a default, fully populated DTS file"
-
-          if source.count(marker) != 1:
-              raise SystemExit("Marker mkits.sh tidak ditemukan atau tidak unik")
-
-          patch = r'''
-          # RAX3000Me NAND:
-          # Gabungkan DTS dasar RAX3000Me dengan overlay NAND RAX3000M
-          # dan overlay RAX3000Me no-USB sebelum membuat FIT.
-          case "$(basename "$DTB")" in
-              image-mt7981b-cmcc-rax3000me.dtb)
-                  NAND_OVERLAY=""
-                  NOUSB_OVERLAY=""
-                  OTHER_OVERLAYS=""
-
-                  for overlay in $DTOVERLAY; do
-                      ovname=${overlay%%:*}
-                      ovblob=${overlay#*:}
-
-                      case "$ovname" in
-                          mt7981b-cmcc-rax3000m-nand)
-                              NAND_OVERLAY="$ovblob"
-                              ;;
-                          mt7981b-cmcc-rax3000me-nousb)
-                              NOUSB_OVERLAY="$ovblob"
-                              ;;
-                          mt7981b-cmcc-rax3000m-emmc)
-                              # Jangan gunakan overlay eMMC.
-                              ;;
-                          *)
-                              OTHER_OVERLAYS="$OTHER_OVERLAYS $overlay"
-                              ;;
-                      esac
-                  done
-
-                  if [ ! -s "$NAND_OVERLAY" ]; then
-                      echo "ERROR: Overlay NAND RAX3000M tidak ditemukan"
-                      exit 1
-                  fi
-
-                  if [ ! -s "$NOUSB_OVERLAY" ]; then
-                      echo "ERROR: Overlay RAX3000Me no-USB tidak ditemukan"
-                      exit 1
-                  fi
-
-                  MERGED_DTB="${DTB%.dtb}.nand-merged.dtb"
-
-                  echo "Menggabungkan DTS RAX3000Me + overlay NAND RAX3000M"
-                  echo "Base   : $DTB"
-                  echo "NAND   : $NAND_OVERLAY"
-                  echo "No USB : $NOUSB_OVERLAY"
-
-                  fdtoverlay \
-                      -i "$DTB" \
-                      -o "$MERGED_DTB" \
-                      "$NAND_OVERLAY" \
-                      "$NOUSB_OVERLAY"
-
-                  if [ ! -s "$MERGED_DTB" ]; then
-                      echo "ERROR: DTB hasil penggabungan kosong"
-                      exit 1
-                  fi
-
-                  DTB="$MERGED_DTB"
-                  DTOVERLAY="$OTHER_OVERLAYS"
-
-                  echo "DTB FIT menggunakan: $DTB"
-                  ;;
-          esac
-
-          '''
-
-          source = source.replace(marker, patch + marker)
-          path.write_text(source)
-          PY
-
-          sh -n scripts/mkits.sh
-
-          grep -n -A45 \
-            'RAX3000Me NAND:' scripts/mkits.sh
-
       - name: Konfigurasi
         working-directory: immortalwrt
         run: |
@@ -337,38 +244,6 @@ jobs:
         run: |
           set -e
 
-          echo "Mencari DTB hasil penggabungan NAND..."
-
-          merged=$(find . -type f \
-            -name 'image-mt7981b-cmcc-rax3000me.nand-merged.dtb' \
-            -print -quit)
-
-          test -n "$merged" || {
-            echo "::error::DTB NAND hasil penggabungan tidak ditemukan"
-            exit 1
-          }
-
-          echo "DTB: $merged"
-
-          fdtdump "$merged" > merged-dtb.txt
-
-          grep -q 'cmcc,rax3000me' merged-dtb.txt || {
-            echo "::error::Identitas DTB bukan RAX3000Me"
-            exit 1
-          }
-
-          grep -q 'spi_nand@0' merged-dtb.txt || {
-            echo "::error::Node SPI NAND tidak ditemukan dalam DTB"
-            exit 1
-          }
-
-          grep -q 'factory' merged-dtb.txt || {
-            echo "::error::Partisi factory tidak ditemukan"
-            exit 1
-          }
-
-          echo "DTB NAND RAX3000Me berhasil diperiksa."
-
           dir=bin/targets/mediatek/filogic
 
           image=$(find "$dir" \
@@ -390,8 +265,16 @@ jobs:
             exit 1
           }
 
-          grep -q 'config-1' fit.txt || {
-            echo "::error::Konfigurasi config-1 tidak ditemukan"
+          # U-Boot mem-boot config-1#mt7981b-cmcc-rax3000m-nand
+          grep -q '(mt7981b-cmcc-rax3000m-nand)' fit.txt || {
+            echo "::error::Konfigurasi overlay NAND tidak ada di image"
+            exit 1
+          }
+
+          # DTB dasar tidak boleh mematikan USB
+          dumpimage -T flat_dt -p 1 -o base.dtb "$image"
+          test "$(fdtget -t s base.dtb /soc/usb@11200000 status)" != "disabled" || {
+            echo "::error::USB disabled di DTB dasar"
             exit 1
           }
 
@@ -419,13 +302,11 @@ jobs:
             echo "Profil    : $DEVICE"
             echo "DTS dasar : mt7981b-cmcc-rax3000me"
             echo "Overlay   : mt7981b-cmcc-rax3000m-nand"
-            echo "Tambahan  : mt7981b-cmcc-rax3000me-nousb"
             echo "Source    : $SOURCE_REPO"
             echo "Commit    : $SOURCE_COMMIT"
             echo "LAN IP    : $LAN_IP"
             echo "MAKE_JOBS : $MAKE_JOBS"
             echo "Tanggal   : $(date '+%Y-%m-%d %H:%M %Z')"
-            echo "DTB       : $merged"
           } > "$out/BUILD_INFO.txt"
 
           (
@@ -469,7 +350,6 @@ jobs:
           path: |
             compile.log
             immortalwrt/.config
-            immortalwrt/merged-dtb.txt
             immortalwrt/fit.txt
           if-no-files-found: ignore
 
