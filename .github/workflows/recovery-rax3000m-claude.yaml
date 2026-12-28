@@ -1,0 +1,166 @@
+name: ImmortalWrt 25.12 - RAX3000Me NAND Recovery claude
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REPO: https://github.com/tfnhui/immortalwrt-mt798x-25.12.git
+  SOURCE_BRANCH: 25.12
+  MAKE_JOBS: 4
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk gcc-multilib \
+            g++-multilib gettext git libncurses-dev libssl-dev \
+            python3-setuptools rsync swig unzip zlib1g-dev \
+            file wget python3 device-tree-compiler u-boot-tools
+
+      - name: Download ImmortalWrt source
+        run: |
+          git clone --depth 1 --branch "${SOURCE_BRANCH}" \
+            "${SOURCE_REPO}" immortalwrt
+
+          cd immortalwrt
+
+          echo "SOURCE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Verify RAX3000Me NAND source profile
+        run: |
+          cd immortalwrt
+
+          PROFILE="target/linux/mediatek/image/filogic.mk"
+          DTS="target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts"
+          NAND="target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso"
+
+          test -f "$PROFILE"
+          test -f "$DTS"
+          test -f "$NAND"
+
+          grep -A 25 'define Device/cmcc_rax3000me' "$PROFILE"
+
+          grep -q 'DEVICE_DTS_OVERLAY' "$PROFILE"
+          grep -q 'mt7981b-cmcc-rax3000m-nand' "$PROFILE"
+
+          echo "RAX3000Me profile and NAND overlay source verified."
+
+      - name: Update and install feeds
+        run: |
+          cd immortalwrt
+
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure RAX3000Me recovery
+        run: |
+          cd immortalwrt
+
+          cat > .config <<'EOF'
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000me=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          CONFIG_TARGET_ROOTFS_PARTSIZE=104
+          EOF
+
+          make defconfig
+
+          grep -E \
+            'CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000me=y|CONFIG_TARGET_ROOTFS_INITRAMFS=y' \
+            .config
+
+          grep -q \
+            '^CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000me=y$' \
+            .config
+
+      - name: Build ImmortalWrt recovery
+        run: |
+          cd immortalwrt
+
+          make -j"${MAKE_JOBS}" V=s
+
+      - name: Merge NAND overlay and rebuild FIT
+        run: |
+          set -euo pipefail
+          SRC="$(find "$PWD/immortalwrt/bin/targets/mediatek/filogic" -type f -name '*cmcc_rax3000me-initramfs-recovery.itb' -print -quit)"
+          test -n "$SRC" || { echo "Recovery .itb tidak ditemukan"; exit 1; }
+          mkdir -p work output
+          cd work
+          dumpimage -l "$SRC"
+
+          images="$(fdtget -l "$SRC" /images)"
+          extract() {
+            idx="$(echo "$images" | grep -nxF "$1" | cut -d: -f1)"
+            test -n "$idx" || { echo "Image $1 tidak ada"; exit 1; }
+            dumpimage -T flat_dt -p "$((idx - 1))" -o "$2" "$SRC"
+          }
+
+          def="$(fdtget -t s "$SRC" /configurations default)"
+          kernel="$(fdtget -t s "$SRC" "/configurations/$def" kernel)"
+          fdt="$(fdtget -t s "$SRC" "/configurations/$def" fdt | awk '{print $1}')"
+          ramdisk="$(fdtget -t s "$SRC" "/configurations/$def" ramdisk 2>/dev/null || true)"
+          overlay="$(echo "$images" | grep -m1 'rax3000m-nand')"
+
+          extract "$kernel" kernel.bin
+          extract "$fdt" base.dtb
+          extract "$overlay" nand.dtbo
+          fdtoverlay -i base.dtb -o merged.dtb nand.dtbo
+          dtc -q -I dtb -O dts merged.dtb > merged.dts
+          for t in 'spi-nand' 'label = "factory"' 'label = "ubi"' 'airoha,an8855'; do
+            grep -qF "$t" merged.dts || { echo "Tidak ada: $t"; exit 1; }
+          done
+
+          comp="$(fdtget -t s "$SRC" "/images/$kernel" compression)"
+          load="$(fdtget -t x "$SRC" "/images/$kernel" load)"
+          entry="$(fdtget -t x "$SRC" "/images/$kernel" entry)"
+          fdtload="$(fdtget -t x "$SRC" "/images/$fdt" load 2>/dev/null || echo 43f00000)"
+
+          rd_image=""
+          rd_conf=""
+          if [ -n "$ramdisk" ]; then
+            extract "$ramdisk" initrd.bin
+            rd_load="$(fdtget -t x "$SRC" "/images/$ramdisk" load 2>/dev/null || true)"
+            rd_image="initrd-1 { description = \"initrd\"; data = /incbin/(\"initrd.bin\"); type = \"ramdisk\"; arch = \"arm64\"; os = \"linux\"; compression = \"none\"; ${rd_load:+load = <0x$rd_load>;} hash-1 { algo = \"sha1\"; }; };"
+            rd_conf='ramdisk = "initrd-1";'
+          fi
+
+          cat > recovery.its <<ITS
+          /dts-v1/;
+          / {
+            description = "CMCC RAX3000Me NAND recovery";
+            #address-cells = <1>;
+            images {
+              kernel-1 { description = "kernel"; data = /incbin/("kernel.bin"); type = "kernel"; arch = "arm64"; os = "linux"; compression = "$comp"; load = <0x$load>; entry = <0x$entry>; hash-1 { algo = "sha1"; }; };
+              $rd_image
+              fdt-1 { description = "RAX3000Me NAND dtb"; data = /incbin/("merged.dtb"); type = "flat_dt"; arch = "arm64"; compression = "none"; load = <0x$fdtload>; hash-1 { algo = "sha1"; }; };
+            };
+            configurations {
+              default = "config-1";
+              config-1 { description = "NAND"; kernel = "kernel-1"; fdt = "fdt-1"; $rd_conf };
+            };
+          };
+          ITS
+
+          OUT=../output/rax3000me-nand-recovery-fixed.itb
+          mkimage -f recovery.its "$OUT"
+          dumpimage -l "$OUT"
+          sha256sum "$OUT"
+
+      - name: Upload recovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImmortalWrt-25.12-RAX3000Me-NAND-Recovery
+          path: output/*.itb
+          if-no-files-found: error
+          retention-days: 14
