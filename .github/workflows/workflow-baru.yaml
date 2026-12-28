@@ -1,4 +1,4 @@
-name: Build 4 RAX3000Me DDR3 NAND ImmortalWrt 25.12
+name: Build 4 RAX3000Me ImmortalWrt 25.12 NAND
 
 on:
   workflow_dispatch:
@@ -11,10 +11,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: rax3000me-ddr3-nand-build4
-  cancel-in-progress: false
-
 env:
   DEVICE: cmcc_rax3000me
   SOURCE_REPO: https://github.com/tfnhui/immortalwrt-mt798x-25.12.git
@@ -22,26 +18,20 @@ env:
   CONFIG_FILE: rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config
   LAN_IP: 192.168.2.1
   MODEM_FEED: https://github.com/fildunsky/luci-app-5gmodem.git
-  OPENCLASH_REPO: https://github.com/Yogxx/OpenClash.git
-  OPENCLASH_TAG: v0.47.156
-  TINYFM_REPO: https://github.com/Yogxx/tinyfm-snapshot.git
   SPEEDTEST_REPO: https://github.com/MrManiesh/luci-app-speedtest-onyx.git
   NETMONITOR_REPO: https://github.com/rizkikotet-dev/luci-app-netmonitor.git
   NETMONITOR_TAG: v1.0.1
   CARBON_REPO: https://github.com/mrjoechen/luci-theme-carbon.git
   PACKAGES: >-
-    luci-app-openclash luci-app-tinyfm
-    luci-app-speedtest-onyx luci-app-netmonitor luci-app-5gmodem
-    luci-theme-carbon vnstat2 vnstati2 coreutils coreutils-stat
+    luci-app-speedtest-onyx luci-app-netmonitor luci-app-5gmodem luci-theme-carbon
+    vnstat2 vnstati2 coreutils coreutils-stat
     luci-proto-qmi luci-proto-mbim uqmi umbim
-    kmod-usb3 kmod-usb-acm kmod-usb-net kmod-usb-net-cdc-ether
-    kmod-usb-net-cdc-mbim kmod-usb-net-qmi-wwan
-    kmod-usb-net-rndis kmod-usb-serial
+    kmod-usb-acm kmod-usb-net kmod-usb-net-cdc-ether kmod-usb-net-cdc-mbim
+    kmod-usb-net-qmi-wwan kmod-usb-net-rndis kmod-usb-serial
     kmod-usb-serial-option kmod-usb-serial-qualcomm kmod-usb-wdm
     kmod-conninfra kmod-mt_wifi
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_MAXSIZE: 5G
-  MAKE_JOBS: 4
   TZ: Asia/Jakarta
 
 jobs:
@@ -50,666 +40,240 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Checkout workflow repository
-        uses: actions/checkout@v4
-
-      - name: Install build dependencies
-        shell: bash
+      - name: Pasang dependensi
         run: |
-          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang flex bison g++ gawk gcc-multilib \
-            g++-multilib gettext git libncurses-dev libssl-dev \
-            python3 python3-dev python3-setuptools libpython3-dev \
-            swig rsync unzip zlib1g-dev file wget curl jq xsltproc \
-            device-tree-compiler libelf-dev u-boot-tools ccache zstd \
-            liblzma-dev libzstd-dev libtool-bin autopoint autoconf \
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3 python3-dev \
+            python3-setuptools libpython3-dev swig rsync unzip zlib1g-dev file \
+            wget curl jq xsltproc device-tree-compiler libelf-dev u-boot-tools \
+            ccache zstd liblzma-dev libzstd-dev libtool-bin autopoint autoconf \
             automake cmake ninja-build pkg-config
           sudo apt-get clean
           df -h /
 
-      - name: Clone pinned ImmortalWrt source
-        shell: bash
+      - name: Checkout repo workflow
+        uses: actions/checkout@v4
+
+      - name: Clone source
         run: |
-          set -euo pipefail
+          git clone "$SOURCE_REPO" immortalwrt
+          git -C immortalwrt checkout "$SOURCE_COMMIT"
 
-          git init immortalwrt
-          cd immortalwrt
-          git remote add origin "$SOURCE_REPO"
-          git fetch --depth=1 origin "$SOURCE_COMMIT"
-          git checkout --detach FETCH_HEAD
-
-          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
-          git log -1 --format='%H %s'
-
-      - name: Restore build caches
+      # Cache dipulihkan setelah clone, karena clone butuh folder kosong
+      - name: Pulihkan cache
         uses: actions/cache/restore@v4
         with:
           path: |
             .ccache
             immortalwrt/dl
-          key: rax3000me-ddr3-nand-build4-${{ github.run_id }}
-          restore-keys: |
-            rax3000me-ddr3-nand-build4-
+          key: rax3000me-build4-${{ github.run_id }}
+          restore-keys: rax3000me-build4-
 
-      - name: Select RAX3000Me DDR3 NAND without disabling USB
+      - name: Siapkan feeds
         working-directory: immortalwrt
-        shell: bash
         run: |
-          set -euo pipefail
-
-          IMAGE_MK="target/linux/mediatek/image/filogic.mk"
-          DTS_DIR="target/linux/mediatek/dts"
-          NAND_DTS="$DTS_DIR/mt7981b-cmcc-rax3000m-nand.dtso"
-
-          test -s "$IMAGE_MK"
-          test -s "$NAND_DTS"
-          grep -Fq 'spi_nand@0' "$NAND_DTS"
-          grep -Fq 'ubi_rootdisk' "$NAND_DTS"
-
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          path = Path("target/linux/mediatek/image/filogic.mk")
-          source = path.read_text()
-
-          common_match = re.search(
-              r"^define Device/cmcc_rax3000m_common\b.*?^endef",
-              source,
-              re.M | re.S,
-          )
-          if not common_match:
-              raise SystemExit("ERROR: RAX3000M common device block missing")
-
-          common = common_match.group(0)
-          common, count = re.subn(
-              r"(?m)^[ \t]*DEVICE_DTS_OVERLAY[ \t]*:=.*$",
-              "  DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand",
-              common,
-              count=1,
-          )
-          if count != 1:
-              raise SystemExit("ERROR: Could not select NAND overlay")
-
-          common, count = re.subn(
-              r"(?m)^[ \t]*ARTIFACTS := emmc-gpt\.bin[ \t]*\n"
-              r"[ \t]*ARTIFACT/emmc-gpt\.bin := mt798x-gpt emmc[ \t]*\n?",
-              "",
-              common,
-          )
-          if count != 1:
-              raise SystemExit("ERROR: Could not remove eMMC GPT artifact")
-
-          source = (
-              source[:common_match.start()]
-              + common
-              + source[common_match.end():]
-          )
-
-          me_match = re.search(
-              r"^define Device/cmcc_rax3000me\b.*?^endef",
-              source,
-              re.M | re.S,
-          )
-          if not me_match:
-              raise SystemExit("ERROR: RAX3000Me device block missing")
-
-          me = me_match.group(0)
-
-          no_usb_overlay = (
-              "DEVICE_DTS_OVERLAY += mt7981b-cmcc-rax3000me-nousb"
-          )
-          if no_usb_overlay not in me:
-              raise SystemExit("ERROR: Expected RAX3000Me overlay line not found")
-          me = me.replace(no_usb_overlay, "", 1)
-
-          me, count = re.subn(
-              r"(?ms)^  ARTIFACTS \+= emmc-ddr3-preloader\.bin.*?"
-              r"^[ \t]*nand-ddr4-bl31-uboot\.fip$",
-              "  ARTIFACTS += nand-ddr3-preloader.bin "
-              "nand-ddr3-bl31-uboot.fip \\\\\n"
-              "    nand-ddr4-preloader.bin nand-ddr4-bl31-uboot.fip",
-              me,
-              count=1,
-          )
-          if count != 1:
-              raise SystemExit("ERROR: Could not set the NAND boot artifacts")
-
-          # Keep only DDR3 NAND artifacts for this hardware build.
-          me = me.replace(
-              "  ARTIFACTS += nand-ddr3-preloader.bin "
-              "nand-ddr3-bl31-uboot.fip \\\\\n"
-              "    nand-ddr4-preloader.bin nand-ddr4-bl31-uboot.fip",
-              "  ARTIFACTS += nand-ddr3-preloader.bin "
-              "nand-ddr3-bl31-uboot.fip",
-              1,
-          )
-
-          me, count = re.subn(
-              r"(?m)^[ \t]*ARTIFACT/(?:emmc|nand-ddr4)-[^\n]*\n?",
-              "",
-              me,
-          )
-          if count != 4:
-              raise SystemExit(
-                  f"ERROR: Expected 4 eMMC/DDR4 artifact rules, removed {count}"
-              )
-
-          if "nousb" in me.lower() or "emmc" in me.lower() or "ddr4" in me.lower():
-              raise SystemExit("ERROR: Wrong overlay or boot artifact remains")
-
-          source = source[:me_match.start()] + me + source[me_match.end():]
-          path.write_text(source)
-          print("Selected NAND overlay, USB-enabled device tree, DDR3 NAND artifacts.")
-          PY
-
-          sed -n '/^define Device\/cmcc_rax3000m_common/,/^endef/p' \
-            "$IMAGE_MK" | grep -E 'DEVICE_DTS_OVERLAY|ARTIFACT'
-          sed -n '/^define Device\/cmcc_rax3000me/,/^endef/p' \
-            "$IMAGE_MK" | grep -E 'DEVICE_DTS_OVERLAY|ARTIFACT'
-
-      - name: Prepare standard and modem feeds
-        working-directory: immortalwrt
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          sed -i \
-            '/^[[:space:]]*src-git[[:space:]]\+openclash[[:space:]]/d' \
-            feeds.conf.default
-          sed -i \
-            '/^[[:space:]]*src-git[[:space:]]\+modem[[:space:]]/d' \
-            feeds.conf.default
-          printf 'src-git modem %s\n' "$MODEM_FEED" \
-            >> feeds.conf.default
-
-          rm -rf feeds/openclash package/feeds/openclash
-
+          sed -i '/^src-git[[:space:]]\+openclash[[:space:]]/d' feeds.conf.default
+          grep -q 'luci-app-5gmodem' feeds.conf.default || \
+            echo "src-git modem $MODEM_FEED" >> feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           ./scripts/feeds install -p modem -a
 
-      - name: Add custom packages through a local feed
+      - name: Tambah paket custom
         working-directory: immortalwrt
-        shell: bash
         run: |
-          set -euo pipefail
+          mkdir -p package/custom
+          src=$(mktemp -d)
 
-          mkdir -p /tmp/custom-src package/custom
+          git clone --depth 1 -b "$NETMONITOR_TAG" "$NETMONITOR_REPO" "$src/netmonitor"
+          git clone --depth 1 "$CARBON_REPO" "$src/carbon"
+          git clone --depth 1 "$SPEEDTEST_REPO" "$src/speedtest"
 
-          git clone --depth=1 --branch "$OPENCLASH_TAG" \
-            "$OPENCLASH_REPO" /tmp/custom-src/openclash
-          test -f /tmp/custom-src/openclash/luci-app-openclash/Makefile
-          cp -a /tmp/custom-src/openclash/luci-app-openclash \
-            package/custom/luci-app-openclash
+          cp -a "$src/netmonitor" package/custom/luci-app-netmonitor
+          cp -a "$src/carbon"     package/custom/luci-theme-carbon
 
-          git clone --depth=1 "$TINYFM_REPO" /tmp/custom-src/tinyfm
-          test -f /tmp/custom-src/tinyfm/luci-app-tinyfm/Makefile
-          cp -a /tmp/custom-src/tinyfm/luci-app-tinyfm \
-            package/custom/luci-app-tinyfm
+          onyx=package/custom/luci-app-speedtest-onyx
+          mkdir -p "$onyx"
+          cp -a "$src/speedtest/root" "$src/speedtest/htdocs" "$onyx/"
+          cat > "$onyx/Makefile" <<'EOF'
+          include $(TOPDIR)/rules.mk
+          PKG_NAME:=luci-app-speedtest-onyx
+          PKG_VERSION:=1.6
+          PKG_RELEASE:=2
+          PKG_LICENSE:=Apache-2.0
+          include $(INCLUDE_DIR)/package.mk
 
-          git clone --depth=1 --branch "$NETMONITOR_TAG" \
-            "$NETMONITOR_REPO" /tmp/custom-src/netmonitor
-          test -f /tmp/custom-src/netmonitor/Makefile
-          mkdir -p package/custom/luci-app-netmonitor
-          cp -a /tmp/custom-src/netmonitor/. \
-            package/custom/luci-app-netmonitor/
-          rm -rf package/custom/luci-app-netmonitor/.git
+          define Package/luci-app-speedtest-onyx
+            SECTION:=luci
+            CATEGORY:=LuCI
+            SUBMENU:=3. Applications
+            TITLE:=LuCI Speedtest Onyx Edition
+            PKGARCH:=all
+            DEPENDS:=+luci-base +curl +ca-bundle +jq +busybox
+          endef
 
-          git clone --depth=1 "$CARBON_REPO" /tmp/custom-src/carbon
-          test -f /tmp/custom-src/carbon/Makefile
-          mkdir -p package/custom/luci-theme-carbon
-          cp -a /tmp/custom-src/carbon/. \
-            package/custom/luci-theme-carbon/
-          rm -rf package/custom/luci-theme-carbon/.git
+          define Build/Prepare
+            mkdir -p $(PKG_BUILD_DIR)
+            $(CP) ./root ./htdocs $(PKG_BUILD_DIR)/
+          endef
 
-          git clone --depth=1 "$SPEEDTEST_REPO" /tmp/custom-src/speedtest
-          test -f /tmp/custom-src/speedtest/Makefile
-          test -d /tmp/custom-src/speedtest/root
-          test -d /tmp/custom-src/speedtest/htdocs
-          mkdir -p package/custom/luci-app-speedtest-onyx
-          cp -a /tmp/custom-src/speedtest/. \
-            package/custom/luci-app-speedtest-onyx/
-          rm -rf package/custom/luci-app-speedtest-onyx/.git
+          define Build/Configure
+          endef
 
-          for dir in package/custom/*; do
-            test -f "$dir/Makefile" || {
-              echo "ERROR: Package Makefile missing: $dir"
-              exit 1
-            }
+          define Build/Compile
+          endef
 
-            sed -i -E \
-              's|^include[[:space:]]+\.\./\.\./luci\.mk$|include $(TOPDIR)/feeds/luci/luci.mk|' \
-              "$dir/Makefile"
+          define Package/luci-app-speedtest-onyx/install
+            $(INSTALL_DIR) $(1)/www
+            $(CP) $(PKG_BUILD_DIR)/root/* $(1)/
+            $(CP) $(PKG_BUILD_DIR)/htdocs/* $(1)/www/
+            chmod 0755 $(1)/usr/libexec/* 2>/dev/null || true
+            chmod 0755 $(1)/etc/init.d/* 2>/dev/null || true
+          endef
 
-            pkg="$(basename "$dir")"
-            rm -rf package/feeds/*/"$pkg"
-          done
-
-          sed -i \
-            '/^[[:space:]]*src-link[[:space:]]\+custom[[:space:]]/d' \
-            feeds.conf.default
-          printf '\nsrc-link custom package/custom\n' \
-            >> feeds.conf.default
-
-          ./scripts/feeds update custom
-          ./scripts/feeds install -p custom -a
-
-          for pkg in \
-            luci-app-openclash \
-            luci-app-tinyfm \
-            luci-app-speedtest-onyx \
-            luci-app-netmonitor \
-            luci-app-5gmodem \
-            luci-theme-carbon
-          do
-            if [ ! -f "package/feeds/custom/$pkg/Makefile" ] && \
-               [ ! -f "package/feeds/modem/$pkg/Makefile" ] && \
-               [ ! -f "package/custom/$pkg/Makefile" ]; then
-              echo "ERROR: Package unavailable: $pkg"
-              exit 1
-            fi
-            echo "OK: $pkg"
-          done
-
-          test ! -e feeds/openclash
-          test ! -e package/feeds/openclash/luci-app-openclash
-
-      - name: Configure RAX3000Me DDR3 NAND firmware
-        working-directory: immortalwrt
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          test -s "$GITHUB_WORKSPACE/$CONFIG_FILE"
-          cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
-
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-          import re
-
-          path = Path(".config")
-          lines = path.read_text().splitlines()
-          packages = os.environ["PACKAGES"].split()
-
-          excluded = {
-              "samba4",
-              "samba4-server",
-              "luci-app-samba",
-              "luci-app-samba4",
-              "nikki",
-              "luci-app-nikki",
-              "bandix",
-              "luci-app-bandix",
-              "luci-app-wol",
-              "etherwake",
-              "wakeonlan",
-              "luci-app-wakeonlan",
-              "luci-app-openvpn-server",
-              "luci-theme-argon",
-              "openvpn",
-              "hd-idle",
-              "netdata",
-              "tailscale",
-          }
-
-          replace_symbols = {
-              "CONFIG_PACKAGE_" + name
-              for name in set(packages) | excluded
-          }
-
-          result = []
-          for line in lines:
-              if re.match(
-                  r"^(# )?CONFIG_TARGET_(DEVICE_|PROFILE=|MULTI_PROFILE|PER_DEVICE_ROOTFS=)",
-                  line,
-              ):
-                  continue
-
-              package_match = re.match(
-                  r"^(?:# )?(CONFIG_PACKAGE_[A-Za-z0-9_+-]+)",
-                  line,
-              )
-              if package_match and package_match.group(1) in replace_symbols:
-                  continue
-
-              result.append(line)
-
-          result.extend([
-              "",
-              "# RAX3000Me DDR3 NAND target with USB 3.0",
-              "CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000me=y",
-              "CONFIG_TARGET_ROOTFS_SQUASHFS=y",
-              "CONFIG_DEVEL=y",
-              "CONFIG_CCACHE=y",
-              f'CONFIG_CCACHE_DIR="{os.environ["CCACHE_DIR"]}"',
-              "CONFIG_MTK_CONNINFRA_APSOC=y",
-              "CONFIG_MTK_CONNINFRA_APSOC_MT7981=y",
-              "",
-              "# Excluded packages",
-          ])
-          result.extend(
-              f"# CONFIG_PACKAGE_{name} is not set"
-              for name in sorted(excluded)
-          )
-          result.append("")
-          result.extend(
-              f"CONFIG_PACKAGE_{name}=y"
-              for name in packages
-          )
-
-          path.write_text("\n".join(result) + "\n")
-          PY
-
-          make defconfig
-          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
-
-          grep -qx \
-            'CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000me=y' \
-            .config
-
-          for pkg in $PACKAGES; do
-            grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config || {
-              echo "ERROR: Package not selected: $pkg"
-              exit 1
-            }
-          done
-
-          grep -Fqx 'CONFIG_PACKAGE_kmod-usb3=y' .config
-          grep -Fqx 'CONFIG_PACKAGE_kmod-conninfra=y' .config
-          grep -Fqx 'CONFIG_PACKAGE_kmod-mt_wifi=y' .config
-          grep -Fqx 'CONFIG_MTK_CONNINFRA_APSOC=y' .config
-          grep -Fqx 'CONFIG_MTK_CONNINFRA_APSOC_MT7981=y' .config
-
-          for pkg in \
-            samba4 samba4-server luci-app-samba luci-app-samba4 \
-            nikki luci-app-nikki bandix luci-app-bandix \
-            luci-app-wol etherwake wakeonlan luci-app-wakeonlan \
-            luci-app-openvpn-server luci-theme-argon \
-            openvpn hd-idle netdata tailscale
-          do
-            if grep -Eq "^CONFIG_PACKAGE_${pkg}=[ym]$" .config; then
-              echo "ERROR: Excluded package selected: $pkg"
-              exit 1
-            fi
-          done
-
-          cp .config .config.build4
-
-      - name: Set router defaults
-        working-directory: immortalwrt
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p files/etc/uci-defaults files/etc/sysctl.d
-
-          cat > files/etc/uci-defaults/99-rax3000me-defaults <<'EOF'
-          #!/bin/sh
-
-          uci -q set network.lan.ipaddr='192.168.2.1'
-
-          uci -q set system.ntp.enabled='1'
-          uci -q set system.ntp.enable_server='0'
-          uci -q delete system.ntp.server
-          uci -q add_list system.ntp.server='ntp.aliyun.com'
-          uci -q add_list system.ntp.server='cn.ntp.org.cn'
-          uci -q add_list system.ntp.server='cn.pool.ntp.org'
-
-          uci -q set luci.main.mediaurlbase='/luci-static/carbon'
-
-          uci -q commit network
-          uci -q commit system
-          uci -q commit luci
-
-          exit 0
+          $(eval $(call BuildPackage,luci-app-speedtest-onyx))
           EOF
 
-          chmod 0755 files/etc/uci-defaults/99-rax3000me-defaults
-          printf '%s\n' \
-            'net.netfilter.nf_conntrack_max=65535' \
-            > files/etc/sysctl.d/99-custom.conf
+          # Sesuaikan path luci.mk dan buang versi feed yang bernama sama
+          for dir in package/custom/*; do
+            sed -i 's|^include \.\./\.\./luci\.mk|include $(TOPDIR)/feeds/luci/luci.mk|' "$dir/Makefile"
+            rm -rf package/feeds/*/"$(basename "$dir")"
+          done
 
-      - name: Optional debug SSH session
+      - name: Konfigurasi
+        working-directory: immortalwrt
+        run: |
+          cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+
+          # Ganti profil perangkat: RAX3000M -> RAX3000Me
+          sed -i \
+            -e "s/DEVICE_cmcc_rax3000m=y/DEVICE_$DEVICE=y/" \
+            -e "s/\"DEVICE_cmcc_rax3000m\"/\"DEVICE_$DEVICE\"/" .config
+
+          sed -i -E '/^CONFIG_PACKAGE_[^=]*(samba4|luci-app-samba|nikki|bandix|luci-app-wol|luci-app-openvpn-server)[^=]*=/Id' .config
+          sed -i -E '/^CONFIG_PACKAGE_[^=]*(argon|openvpn|hd-idle|tailscale|openclash|tinyfm)[^=]*=/d' .config
+          for pkg in $PACKAGES; do
+            echo "CONFIG_PACKAGE_$pkg=y" >> .config
+          done
+          echo "CONFIG_MTK_CONNINFRA_APSOC=y" >> .config
+          echo "CONFIG_MTK_CONNINFRA_APSOC_MT7981=y" >> .config
+
+          # Pengaturan bawaan router
+          sed -i "s/192\.168\.1\.1/$LAN_IP/g" package/base-files/files/bin/config_generate
+          sed -i \
+            -e 's/0\.openwrt\.pool\.ntp\.org/ntp.aliyun.com/g' \
+            -e 's/1\.openwrt\.pool\.ntp\.org/cn.ntp.org.cn/g' \
+            -e 's/2\.openwrt\.pool\.ntp\.org/cn.pool.ntp.org/g' \
+            package/base-files/files/bin/config_generate
+
+          mkdir -p files/etc/sysctl.d files/etc/uci-defaults
+          echo 'net.netfilter.nf_conntrack_max=65535' > files/etc/sysctl.d/99-custom.conf
+          cat > files/etc/uci-defaults/99-carbon-theme <<'EOF'
+          #!/bin/sh
+          uci -q set luci.main.mediaurlbase='/luci-static/carbon'
+          uci -q commit luci
+          exit 0
+          EOF
+          chmod 0755 files/etc/uci-defaults/99-carbon-theme
+
+          # Aktifkan ccache supaya build berikutnya lebih cepat
+          sed -i -E '/^(# )?CONFIG_(DEVEL|CCACHE|CCACHE_DIR)[ =]/d' .config
+          printf '%s\n' CONFIG_DEVEL=y CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=\"$CCACHE_DIR\"" >> .config
+
+          make defconfig
+
+          grep -q "^CONFIG_TARGET_mediatek_filogic_DEVICE_$DEVICE=y$" .config || \
+            { echo "::error::Profil $DEVICE tidak terpilih"; exit 1; }
+          missing=0
+          for pkg in $PACKAGES; do
+            grep -q "^CONFIG_PACKAGE_$pkg=y$" .config || \
+              { echo "::error::Paket tidak terpilih: $pkg"; missing=1; }
+          done
+          exit $missing
+
+      - name: Sesi debug SSH
         if: ${{ inputs.ssh }}
         uses: mxschmitt/action-tmate@v3
         with:
           limit-access-to-actor: true
 
-      - name: Download package sources
+      - name: Unduh source paket
         working-directory: immortalwrt
-        shell: bash
         run: |
-          set -euo pipefail
-
-          mkdir -p "$CCACHE_DIR"
-          ccache --set-config=max_size="$CCACHE_MAXSIZE"
-          ccache --set-config=compiler_check=content
-          ccache --set-config=compression=true
-          ccache --show-config
-
+          ccache --max-size="$CCACHE_MAXSIZE"
           make download -j"$(nproc)"
 
-      - name: Compile firmware
+      - name: Compile
         working-directory: immortalwrt
-        shell: bash
         run: |
-          set -euo pipefail
+          make -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/compile.log" || \
+            make -j1 V=s 2>&1 | tee "$GITHUB_WORKSPACE/compile.log"
 
-          echo "===== BUILD START ====="
-          date -u
-          nproc
-          free -h
-          df -h
-          ccache --show-stats
-
-          if ! make -j"${MAKE_JOBS}" V=s 2>&1 \
-            | tee "$GITHUB_WORKSPACE/compile.log"; then
-            echo "Parallel build failed; retrying serially."
-            make -j1 V=s 2>&1 \
-              | tee -a "$GITHUB_WORKSPACE/compile.log"
-          fi
-
-          echo "===== BUILD FINISHED ====="
-          date -u
-          ccache --show-stats
-
-      - name: Verify NAND FIT and collect DDR3 artifacts
+      - name: Periksa dan kumpulkan hasil
         working-directory: immortalwrt
-        shell: bash
         run: |
-          set -euo pipefail
+          dir=bin/targets/mediatek/filogic
+          image=$(find "$dir" -name "*${DEVICE}-squashfs-sysupgrade.itb" -print -quit)
+          test -n "$image" || { echo "::error::sysupgrade.itb tidak ditemukan"; ls -l "$dir"; exit 1; }
 
-          IMAGE_DIR="bin/targets/mediatek/filogic"
-          OUT="$GITHUB_WORKSPACE/output"
-          DTC="$PWD/staging_dir/host/bin/dtc"
-          DUMPIMAGE="$(command -v dumpimage || true)"
-          FWTOOL="$PWD/staging_dir/host/bin/fwtool"
+          dumpimage -l "$image" | tee fit.txt
+          grep -q 'mt7981b-cmcc-rax3000m-nand' fit.txt || \
+            { echo "::error::Overlay NAND tidak ada di image"; exit 1; }
+          staging_dir/host/bin/fwtool -i meta.json "$image"
+          grep -q 'cmcc,rax3000me' meta.json || \
+            { echo "::error::Metadata image bukan untuk RAX3000Me"; exit 1; }
+          size=$(stat -c %s "$image")
+          test "$size" -lt $((100 * 1024 * 1024)) || \
+            { echo "::error::Image terlalu besar untuk NAND: $size byte"; exit 1; }
 
-          test -d "$IMAGE_DIR"
-          test -x "$DTC"
-          test -n "$DUMPIMAGE"
-          test -x "$FWTOOL"
-          mkdir -p "$OUT"
-
-          IMAGE="$(find "$IMAGE_DIR" -maxdepth 1 -type f \
-            -name "*${DEVICE}-squashfs-sysupgrade.itb" \
-            -print -quit)"
-
-          if [ -z "$IMAGE" ] || [ ! -s "$IMAGE" ]; then
-            echo "::error::RAX3000Me sysupgrade FIT was not found"
-            find "$IMAGE_DIR" -maxdepth 1 -type f -printf '%f\n'
-            exit 1
-          fi
-
-          IMAGE_SIZE="$(stat -c '%s' "$IMAGE")"
-          NAND_UBI_SIZE=$((0x7200000))
-          printf 'Image size: %s bytes; NAND UBI size: %s bytes\n' \
-            "$IMAGE_SIZE" "$NAND_UBI_SIZE"
-
-          if [ "$IMAGE_SIZE" -ge "$NAND_UBI_SIZE" ]; then
-            echo "::error::Sysupgrade image exceeds the NAND UBI partition"
-            exit 1
-          fi
-
-          META="$RUNNER_TEMP/rax3000me-meta.json"
-          "$FWTOOL" -i "$META" "$IMAGE"
-          jq -e --arg device 'cmcc,rax3000me' \
-            '((.supported_devices // []) | index($device)) != null' \
-            "$META" >/dev/null || {
-              echo "::error::Firmware metadata does not identify cmcc,rax3000me"
-              cat "$META"
-              exit 1
-            }
-
-          FIT_LIST="$RUNNER_TEMP/rax3000me-fit.txt"
-          "$DUMPIMAGE" -l "$IMAGE" 2>&1 | tee "$FIT_LIST"
-
-          FDT_INDEX="$(awk '
-            /^[[:space:]]*Image [0-9]+/ { image_index=$2 }
-            /Type:.*Flat Device Tree/ { print image_index; exit }
-          ' "$FIT_LIST")"
-
-          if [ -z "$FDT_INDEX" ]; then
-            echo "::error::No Flat Device Tree found in the FIT"
-            exit 1
-          fi
-
-          FIT_DTB="$RUNNER_TEMP/rax3000me-fit.dtb"
-          FIT_DTS="$RUNNER_TEMP/rax3000me-fit.dts"
-          "$DUMPIMAGE" -T flat_dt -p "$FDT_INDEX" \
-            -o "$FIT_DTB" "$IMAGE"
-          test -s "$FIT_DTB"
-          "$DTC" -I dtb -O dts "$FIT_DTB" > "$FIT_DTS"
-
-          grep -Fq 'cmcc,rax3000me' "$FIT_DTS" || {
-            echo "::error::Embedded DTB is not for RAX3000Me"
-            exit 1
-          }
-          grep -Fq 'spi_nand@0' "$FIT_DTS" || {
-            echo "::error::SPI NAND node missing from embedded DTB"
-            exit 1
-          }
-
-          for partition in bl2 u-boot-env factory fip ubi; do
-            grep -Fq "label = \"$partition\"" "$FIT_DTS" || {
-              echo "::error::NAND partition missing: $partition"
-              exit 1
-            }
-          done
-
-          grep -Fq 'volname = "fit"' "$FIT_DTS" || {
-            echo "::error::UBI FIT volume missing from embedded DTB"
-            exit 1
-          }
-          grep -Eq 'reg = <0x0*580000 0x0*7200000>' "$FIT_DTS" || {
-            echo "::error::Unexpected NAND UBI partition size"
-            exit 1
-          }
-          grep -Eq \
-            'rootdisk[[:space:]]*=[[:space:]]*<0x[0-9a-fA-F]+>' \
-            "$FIT_DTS" || {
-              echo "::error::NAND rootdisk reference missing"
-              exit 1
-            }
-
-          cp "$IMAGE" "$OUT/"
-
-          PRELOADER="$(find "$IMAGE_DIR" -maxdepth 1 -type f \
-            -name "*${DEVICE}*nand-ddr3-preloader.bin" -print -quit)"
-          FIP="$(find "$IMAGE_DIR" -maxdepth 1 -type f \
-            -name "*${DEVICE}*nand-ddr3-bl31-uboot.fip" -print -quit)"
-
-          if [ -z "$PRELOADER" ] || [ -z "$FIP" ]; then
-            echo "::error::DDR3 NAND preloader/FIP artifacts were not generated"
-            find "$IMAGE_DIR" -maxdepth 1 -type f -printf '%f\n'
-            exit 1
-          fi
-
-          cp "$PRELOADER" "$OUT/"
-          cp "$FIP" "$OUT/"
-
-          MANIFEST="$(find "$IMAGE_DIR" -maxdepth 1 -type f \
-            -name "*${DEVICE}.manifest" -print -quit)"
-          if [ -n "$MANIFEST" ]; then
-            cp "$MANIFEST" "$OUT/"
-          fi
-
-          cp .config.build4 "$OUT/config.buildinfo"
-          printf '%s\n' "$SOURCE_COMMIT" > "$OUT/source-commit.txt"
-
+          out="$GITHUB_WORKSPACE/output"
+          mkdir -p "$out"
+          cp "$image" "$out/"
+          cp "$dir"/*.manifest "$out/" 2>/dev/null || true
           {
-            echo "Device: CMCC RAX3000Me DDR3 NAND"
-            echo "USB: USB 3.0 enabled"
-            echo "Source: $SOURCE_REPO"
-            echo "Source commit: $SOURCE_COMMIT"
-            echo "NAND overlay: mt7981b-cmcc-rax3000m-nand"
-            echo "RAX3000Me no-USB overlay: not selected"
-            echo "LAN IP: $LAN_IP"
-            echo "Build time: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-          } > "$OUT/BUILD_INFO.txt"
+            echo "Perangkat : CMCC RAX3000Me (NAND)"
+            echo "Source    : $SOURCE_REPO"
+            echo "Commit    : $SOURCE_COMMIT"
+            echo "LAN IP    : $LAN_IP"
+            echo "Tanggal   : $(date '+%Y-%m-%d %H:%M %Z')"
+          } > "$out/BUILD_INFO.txt"
+          (cd "$out" && sha256sum * > SHA256SUMS)
 
-          cd "$OUT"
-          find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 \
-            | sort -z \
-            | xargs -0 sha256sum > SHA256SUMS
-
-          echo "===== RELEASE FILES ====="
-          ls -lh
-
-      - name: Upload build logs on failure
-        if: failure()
+      - name: Unggah artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RAX3000Me-DDR3-Build4-Failure-Logs
-          path: |
-            compile.log
-            immortalwrt/.config
-            immortalwrt/.config.build4
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload firmware artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: RAX3000Me-DDR3-NAND-USB3-Build4
+          name: RAX3000Me-Build4-sysupgrade
           path: output/*
           if-no-files-found: error
           compression-level: 0
-          retention-days: 30
 
-      - name: Publish GitHub release
+      - name: Publikasikan release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: rax3000me-ddr3-nand-build4-${{ github.run_number }}
-          name: ImmortalWrt RAX3000Me DDR3 NAND USB 3.0 Build 4
+          tag_name: RAX3000Me-Build4-${{ github.run_number }}
+          name: ImmortalWrt 25.12 RAX3000Me NAND Build 4
           body: |
-            Khusus CMCC RAX3000Me DDR3 NAND dengan USB 3.0.
-
-            Source: tfnhui/immortalwrt-mt798x-25.12
-            Commit: 5682ac8787f65e56a2d6555440a687535f59531b
+            Khusus CMCC RAX3000Me versi NAND. Pasang dengan sysupgrade.
             LAN: 192.168.2.1
-
-            Menggunakan overlay NAND dan tidak memilih overlay
-            RAX3000Me no-USB. Artifact bootloader yang disertakan
-            hanya varian DDR3 NAND.
-
-            Periksa kecocokan perangkat sebelum memasang firmware
-            atau bootloader.
           files: output/*
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Save build caches
+      - name: Unggah log kalau gagal
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-build-gagal
+          path: |
+            compile.log
+            immortalwrt/.config
+          if-no-files-found: ignore
+
+      - name: Simpan cache
         if: always()
-        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
             .ccache
             immortalwrt/dl
-          key: rax3000me-ddr3-nand-build4-${{ github.run_id }}
+          key: rax3000me-build4-${{ github.run_id }}
