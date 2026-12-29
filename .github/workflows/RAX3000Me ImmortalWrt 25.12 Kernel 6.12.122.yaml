@@ -1,0 +1,712 @@
+name: RAX3000Me ImmortalWrt 25.12 Kernel 6.12.122
+
+on:
+  workflow_dispatch:
+    inputs:
+      ssh:
+        description: "Aktifkan sesi debug SSH"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rax3000me-6.12.122
+  cancel-in-progress: false
+
+env:
+  DEVICE: cmcc_rax3000me
+  SOURCE_REPO: https://github.com/chasey-dev/immortalwrt-mt798x-rebase.git
+  SOURCE_COMMIT: 0d8b624d6d33f7ba371086734201870839bef5de
+  KERNEL_VERSION: 6.12.122
+  WIFI_FIRMWARE: "20261117"
+  CONFIG_FILE: rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config
+  LAN_IP: 192.168.2.1
+
+  MODEM_FEED: https://github.com/fildunsky/luci-app-5gmodem.git
+  CARBON_REPO: https://github.com/mrjoechen/luci-theme-carbon.git
+
+  PACKAGES: >-
+    luci-app-5gmodem luci-theme-carbon
+    vnstat2 vnstati2 coreutils coreutils-stat
+    luci-proto-qmi luci-proto-mbim uqmi umbim
+    kmod-usb-acm kmod-usb-net kmod-usb-net-cdc-ether
+    kmod-usb-net-cdc-mbim kmod-usb-net-qmi-wwan
+    kmod-usb-net-rndis kmod-usb-serial
+    kmod-usb-serial-option kmod-usb-serial-qualcomm
+    kmod-usb-wdm kmod-conninfra kmod-mt_wifi
+    kmod-usb3 kmod-usb-storage kmod-usb-storage-uas
+    kmod-usb-serial-wwan usbutils block-mount
+
+  MAKE_JOBS: 4
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 5G
+  TZ: Asia/Jakarta
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repo workflow
+        uses: actions/checkout@v4
+
+      - name: Verifikasi file konfigurasi
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Workspace: $GITHUB_WORKSPACE"
+          echo "Config: $CONFIG_FILE"
+
+          test -f "$GITHUB_WORKSPACE/$CONFIG_FILE" || {
+            echo "::error::File konfigurasi tidak ditemukan setelah checkout."
+            echo "Isi folder rax3000m:"
+            find "$GITHUB_WORKSPACE/rax3000m" -maxdepth 4 -type f || true
+            exit 1
+          }
+
+          echo "File konfigurasi ditemukan."
+          ls -lh "$GITHUB_WORKSPACE/$CONFIG_FILE"
+
+      - name: Pasang dependensi
+        run: |
+          sudo apt-get update
+
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git \
+            libncurses-dev libssl-dev python3 python3-dev \
+            python3-setuptools libpython3-dev swig rsync \
+            unzip zlib1g-dev file wget curl jq xsltproc \
+            device-tree-compiler libelf-dev u-boot-tools \
+            ccache zstd liblzma-dev libzstd-dev \
+            libtool-bin autopoint autoconf automake \
+            cmake ninja-build pkg-config
+
+          sudo apt-get clean
+          df -h /
+
+      # ============================================================
+      # SOURCE
+      # ============================================================
+
+      - name: Clone source ImmortalWrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone "$SOURCE_REPO" immortalwrt
+
+          cd immortalwrt
+          git checkout --detach "$SOURCE_COMMIT"
+
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+
+          echo "===== SOURCE ====="
+          git log -1 --oneline
+          git rev-parse HEAD
+
+          PATCH=$(sed -n 's/^LINUX_VERSION-6\.12 *= *//p' \
+            target/linux/generic/kernel-6.12)
+          echo "Kernel: 6.12$PATCH"
+          test "6.12$PATCH" = "$KERNEL_VERSION"
+
+      - name: Pulihkan cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .ccache
+            immortalwrt/dl
+          key: rax3000me-k122-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            rax3000me-k122-${{ env.SOURCE_COMMIT }}-
+            rax3000me-k122-
+
+      # ============================================================
+      # GABUNGKAN OVERLAY NAND KE DTS DASAR
+      # ============================================================
+
+      - name: Gabungkan overlay NAND ke DTS RAX3000Me
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          dts = Path("target/linux/mediatek/dts")
+          base = dts / "mt7981b-cmcc-rax3000me.dts"
+          nand = dts / "mt7981b-cmcc-rax3000m-nand.dtso"
+          text = nand.read_text()
+
+          # Ubah tiap "fragment@N { target = <&x>; __overlay__ {...}; };"
+          # menjadi "&x {...};" supaya menjadi bagian DTB dasar.
+          pattern = re.compile(
+              r"^\tfragment@\d+ \{\n\t\ttarget = <&(\w+)>;\n"
+              r"\t\t__overlay__ \{\n(.*?)^\t\t\};\n\t\};$",
+              re.M | re.S,
+          )
+          parts = pattern.findall(text)
+          if len(parts) != text.count("fragment@") or not parts:
+              raise SystemExit("Format overlay NAND berubah, build dihentikan")
+
+          includes = re.findall(r"^#include .*$", text, re.M)
+          merged = "\n".join(includes) + "\n"
+          for target, body in parts:
+              merged += "\n&%s {\n%s};\n" % (target, body)
+          base.write_text(base.read_text() + "\n" + merged)
+
+          # U-Boot tetap meminta konfigurasi "...rax3000m-nand", jadi
+          # overlay-nya dipertahankan tetapi dikosongkan.
+          nand.write_text(
+              "// SPDX-License-Identifier: GPL-2.0-or-later OR MIT\n"
+              "/dts-v1/;\n/plugin/;\n\n/ {\n"
+              '\tcompatible = "cmcc,rax3000me", "mediatek,mt7981";\n};\n'
+          )
+          print("Digabung:", [t for t, _ in parts])
+
+          # Profil: hanya overlay NAND, tanpa overlay no-USB.
+          mk = Path("target/linux/mediatek/image/filogic.mk")
+          src = mk.read_text()
+          block = re.search(r"^define Device/cmcc_rax3000me\b.*?^endef", src, re.M | re.S)
+          old = "DEVICE_DTS_OVERLAY += mt7981b-cmcc-rax3000me-nousb"
+          if not block or block.group(0).count(old) != 1:
+              raise SystemExit("Profil cmcc_rax3000me berubah, build dihentikan")
+          new = block.group(0).replace(
+              old, "DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand")
+          mk.write_text(src[:block.start()] + new + src[block.end():])
+          PY
+
+          tail -n 40 target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts
+
+      # ============================================================
+      # FEEDS
+      # ============================================================
+
+      - name: Siapkan feeds
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sed -i \
+            '/^src-git[[:space:]]\+openclash[[:space:]]/d' \
+            feeds.conf.default
+
+          grep -q 'luci-app-5gmodem' feeds.conf.default || \
+            echo "src-git modem $MODEM_FEED" >> feeds.conf.default
+
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          ./scripts/feeds install -p modem -a
+
+      # ============================================================
+      # PAKET CUSTOM
+      # ============================================================
+
+      - name: Tambah tema Carbon
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p package/custom
+          SRC="$(mktemp -d)"
+
+          git clone --depth 1 \
+            "$CARBON_REPO" "$SRC/carbon"
+
+          cp -a "$SRC/carbon" \
+            package/custom/luci-theme-carbon
+
+          rm -rf package/custom/luci-theme-carbon/.git
+
+          for dir in package/custom/*; do
+            test -f "$dir/Makefile" || {
+              echo "::error::Makefile tidak ditemukan: $dir"
+              exit 1
+            }
+
+            sed -i \
+              's|^include \.\./\.\./luci\.mk|include $(TOPDIR)/feeds/luci/luci.mk|' \
+              "$dir/Makefile"
+
+            rm -rf "package/feeds/luci/$(basename "$dir")"
+          done
+
+          find package/custom -maxdepth 2 -name Makefile -print
+
+      # ============================================================
+      # KONFIGURASI
+      # ============================================================
+
+      - name: Konfigurasi firmware
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f "$GITHUB_WORKSPACE/$CONFIG_FILE"
+
+          cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+
+          # Pilih profil RAX3000Me.
+          sed -i \
+            -e "s/DEVICE_cmcc_rax3000m=y/DEVICE_$DEVICE=y/" \
+            -e "s/\"DEVICE_cmcc_rax3000m\"/\"DEVICE_$DEVICE\"/" \
+            .config
+
+          # Hapus paket yang tidak dipakai.
+          sed -i -E \
+            '/^CONFIG_PACKAGE_[^=]*(samba4|luci-app-samba|nikki|bandix|luci-app-wol|luci-app-openvpn-server|argon|openvpn|hd-idle|tailscale|openclash|tinyfm|speedtest-onyx|netmonitor|netdata)[^=]*=/Id' \
+            .config
+
+          # Aktifkan paket yang dibutuhkan.
+          for pkg in $PACKAGES; do
+            echo "CONFIG_PACKAGE_$pkg=y" >> .config
+          done
+
+          echo 'CONFIG_MTK_CONNINFRA_APSOC=y' >> .config
+          echo 'CONFIG_MTK_CONNINFRA_APSOC_MT7981=y' >> .config
+
+          # Driver MTK terbaru: mt_wifi 7.6.7.3 + firmware WACPU terbaru.
+          sed -i -E \
+            '/^(# )?CONFIG_MTK_MT_WIFI_(DRIVER_VERSION_|MT7981_)[0-9A-Z_]+[ =]/d' \
+            .config
+          printf '%s\n' \
+            'CONFIG_MTK_MT_WIFI_DRIVER_VERSION_7673=y' \
+            "CONFIG_MTK_MT_WIFI_MT7981_$WIFI_FIRMWARE=y" >> .config
+
+          # LAN IP.
+          sed -i \
+            "s/192\.168\.1\.1/$LAN_IP/g" \
+            package/base-files/files/bin/config_generate
+
+          # NTP.
+          sed -i \
+            -e 's/0\.openwrt\.pool\.ntp\.org/ntp.aliyun.com/g' \
+            -e 's/1\.openwrt\.pool\.ntp\.org/cn.ntp.org.cn/g' \
+            -e 's/2\.openwrt\.pool\.ntp\.org/cn.pool.ntp.org/g' \
+            package/base-files/files/bin/config_generate
+
+          # Conntrack.
+          mkdir -p files/etc/sysctl.d files/etc/uci-defaults
+
+          echo 'net.netfilter.nf_conntrack_max=65535' \
+            > files/etc/sysctl.d/99-custom.conf
+
+          # Carbon.
+          cat > files/etc/uci-defaults/99-carbon-theme <<'EOF'
+          #!/bin/sh
+          uci -q set luci.main.mediaurlbase='/luci-static/carbon'
+          uci -q commit luci
+          exit 0
+          EOF
+
+          chmod 0755 files/etc/uci-defaults/99-carbon-theme
+
+          # ccache.
+          sed -i -E \
+            '/^(# )?CONFIG_(DEVEL|CCACHE|CCACHE_DIR)[ =]/d' .config
+
+          printf '%s\n' \
+            'CONFIG_DEVEL=y' \
+            'CONFIG_CCACHE=y' \
+            "CONFIG_CCACHE_DIR=\"$CCACHE_DIR\"" >> .config
+
+          # Bangun juga recovery (initramfs)
+          sed -i -E '/^(# )?CONFIG_TARGET_ROOTFS_INITRAMFS[ =]/d' .config
+          echo 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' >> .config
+
+          make defconfig
+
+          grep -q '^CONFIG_TARGET_ROOTFS_INITRAMFS=y$' .config
+
+          echo "===== PROFILE ====="
+          grep -E '^CONFIG_TARGET_mediatek_filogic_DEVICE_' .config
+
+          grep -q \
+            "^CONFIG_TARGET_mediatek_filogic_DEVICE_$DEVICE=y$" \
+            .config
+
+          echo "===== PACKAGE CHECK ====="
+
+          for pkg in $PACKAGES; do
+            grep -q "^CONFIG_PACKAGE_$pkg=y$" .config || {
+              echo "::error::Paket tidak terpilih: $pkg"
+              exit 1
+            }
+          done
+
+          grep -q '^CONFIG_PACKAGE_kmod-usb3=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-mt_wifi=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-conninfra=y$' .config
+
+          grep -q '^CONFIG_MTK_MT_WIFI_DRIVER_VERSION_7673=y$' .config
+          grep -q "^CONFIG_MTK_MT_WIFI_MT7981_$WIFI_FIRMWARE=y$" .config
+
+          if grep -E '^CONFIG_PACKAGE_(luci-app-netmonitor|netdata)=y' .config; then
+            echo "::error::netmonitor/netdata masih terpilih."
+            exit 1
+          fi
+
+          cp .config .config.buildinfo
+
+      # ============================================================
+      # DEBUG SSH
+      # ============================================================
+
+      - name: Sesi debug SSH
+        if: ${{ inputs.ssh }}
+        uses: mxschmitt/action-tmate@v3
+        with:
+          limit-access-to-actor: true
+
+      # ============================================================
+      # DOWNLOAD DAN COMPILE
+      # ============================================================
+
+      - name: Unduh source paket
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$CCACHE_DIR"
+
+          ccache --max-size="$CCACHE_MAXSIZE"
+          ccache --set-config=compiler_check=content
+          ccache --set-config=compression=true
+
+          ccache --show-config
+
+          make download -j"$MAKE_JOBS" V=s
+
+      - name: Compile firmware
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== BUILD START ====="
+          date
+          nproc
+          free -h
+          df -h .
+
+          ccache --show-stats
+
+          set -o pipefail
+
+          make -j"$MAKE_JOBS" V=s 2>&1 | \
+            tee "$GITHUB_WORKSPACE/compile.log" || {
+              echo "Build paralel gagal. Coba ulang satu pekerjaan."
+
+              make -j1 V=s 2>&1 | \
+                tee "$GITHUB_WORKSPACE/compile.log"
+            }
+
+          echo "===== BUILD FINISHED ====="
+          date
+          ccache --show-stats
+
+      # ============================================================
+      # VERIFIKASI IMAGE
+      # ============================================================
+
+      - name: Periksa FIT NAND dan USB
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DIR="bin/targets/mediatek/filogic"
+
+          IMAGE=$(find "$DIR" -maxdepth 1 -type f \
+            -name "*${DEVICE}-squashfs-sysupgrade.itb" \
+            -print -quit)
+
+          test -n "$IMAGE" || {
+            echo "::error::Image sysupgrade tidak ditemukan."
+            ls -lah "$DIR"
+            exit 1
+          }
+
+          mkdir -p "$GITHUB_WORKSPACE/output"
+
+          echo "===== IMAGE ====="
+          ls -lh "$IMAGE"
+
+          dumpimage -l "$IMAGE" | \
+            tee "$GITHUB_WORKSPACE/fit-list.txt"
+
+          grep -Fq "Default Configuration: 'config-1'" \
+            "$GITHUB_WORKSPACE/fit-list.txt"
+
+          grep -Fq '(mt7981b-cmcc-rax3000m-nand)' \
+            "$GITHUB_WORKSPACE/fit-list.txt" || {
+              echo "::error::Konfigurasi yang diminta U-Boot tidak ada."
+              exit 1
+            }
+
+          if grep -Fq 'rax3000me-nousb' "$GITHUB_WORKSPACE/fit-list.txt"; then
+            echo "::error::Overlay nousb masih ada."
+            exit 1
+          fi
+
+          get_fit_index() {
+            sed -nE \
+              "s/^[[:space:]]*Image ([0-9]+) \\($1\\).*/\\1/p" \
+              "$GITHUB_WORKSPACE/fit-list.txt" | head -n 1
+          }
+
+          BASE_INDEX=$(get_fit_index "fdt-1")
+          NAND_INDEX=$(get_fit_index "fdt-mt7981b-cmcc-rax3000m-nand")
+
+          test -n "$BASE_INDEX"
+          test -n "$NAND_INDEX"
+
+          dumpimage -T flat_dt -p "$BASE_INDEX" \
+            -o "$GITHUB_WORKSPACE/base.dtb" "$IMAGE"
+
+          dumpimage -T flat_dt -p "$NAND_INDEX" \
+            -o "$GITHUB_WORKSPACE/nand.dtbo" "$IMAGE"
+
+          # DTB dasar diperiksa TANPA overlay, sama seperti recovery
+          dtc -q -I dtb -O dts "$GITHUB_WORKSPACE/base.dtb" \
+            > "$GITHUB_WORKSPACE/merged-nand.dts"
+
+          dtc -q -I dtb -O dts "$GITHUB_WORKSPACE/nand.dtbo" \
+            > "$GITHUB_WORKSPACE/nand-overlay.dts"
+          if grep -q 'fragment@' "$GITHUB_WORKSPACE/nand-overlay.dts"; then
+            echo "::error::Overlay NAND seharusnya kosong."
+            exit 1
+          fi
+
+          fdtget "$GITHUB_WORKSPACE/base.dtb" /chosen rootdisk >/dev/null || {
+            echo "::error::rootdisk tidak ada di DTB dasar."
+            exit 1
+          }
+
+          MERGED="$GITHUB_WORKSPACE/merged-nand.dts"
+
+          for token in \
+            'spi_nand@0' \
+            'label = "bl2"' \
+            'label = "u-boot-env"' \
+            'label = "factory"' \
+            'label = "fip"' \
+            'label = "ubi"' \
+            'volname = "fit"' \
+            'airoha,an8855'
+          do
+            grep -Fq "$token" "$MERGED" || {
+              echo "::error::DTB gabungan tidak memiliki $token"
+              exit 1
+            }
+          done
+
+          USB_XHCI=$(fdtget -t s \
+            "$GITHUB_WORKSPACE/base.dtb" \
+            /soc/usb@11200000 status)
+
+          USB_PHY=$(fdtget -t s \
+            "$GITHUB_WORKSPACE/base.dtb" \
+            /soc/usb-phy@11e10000 status)
+
+          USB_PHY_PORT=$(fdtget -t s \
+            "$GITHUB_WORKSPACE/base.dtb" \
+            /soc/usb-phy@11e10000/usb-phy@700 status)
+
+          echo "USB XHCI: $USB_XHCI"
+          echo "USB PHY: $USB_PHY"
+          echo "USB PHY port: $USB_PHY_PORT"
+
+          test "$USB_XHCI" = "okay"
+          test "$USB_PHY" = "okay"
+          test "$USB_PHY_PORT" = "okay"
+
+          staging_dir/host/bin/fwtool \
+            -i "$GITHUB_WORKSPACE/meta.json" "$IMAGE"
+
+          grep -q 'cmcc,rax3000me' \
+            "$GITHUB_WORKSPACE/meta.json"
+
+          IMAGE_SIZE=$(stat -c '%s' "$IMAGE")
+          NAND_UBI_SIZE=$((0x7200000))
+
+          echo "Image size: $IMAGE_SIZE"
+          echo "UBI size: $NAND_UBI_SIZE"
+
+          if [ "$IMAGE_SIZE" -ge "$NAND_UBI_SIZE" ]; then
+            echo "::error::Image melebihi ukuran partisi UBI."
+            exit 1
+          fi
+
+          # Recovery harus memakai DTB yang identik dengan sysupgrade
+          RECOVERY=$(find "$DIR" -maxdepth 1 -type f \
+            -name "*${DEVICE}-initramfs-recovery.itb" -print -quit)
+
+          test -n "$RECOVERY" || {
+            echo "::error::recovery.itb tidak ditemukan."
+            ls -lah "$DIR"
+            exit 1
+          }
+
+          dumpimage -l "$RECOVERY" | \
+            tee "$GITHUB_WORKSPACE/recovery-list.txt"
+
+          grep -Fq "Default Configuration: 'config-1'" \
+            "$GITHUB_WORKSPACE/recovery-list.txt"
+
+          RECOVERY_INDEX=$(sed -nE \
+            's/^[[:space:]]*Image ([0-9]+) \(fdt-1\).*/\1/p' \
+            "$GITHUB_WORKSPACE/recovery-list.txt" | head -n 1)
+          test -n "$RECOVERY_INDEX"
+
+          dumpimage -T flat_dt -p "$RECOVERY_INDEX" \
+            -o "$GITHUB_WORKSPACE/recovery.dtb" "$RECOVERY"
+
+          cmp "$GITHUB_WORKSPACE/recovery.dtb" \
+              "$GITHUB_WORKSPACE/base.dtb" || {
+            echo "::error::DTB recovery dan sysupgrade berbeda."
+            exit 1
+          }
+          echo "DTB recovery = DTB sysupgrade"
+
+          OUT="$GITHUB_WORKSPACE/output"
+
+          cp "$IMAGE" "$RECOVERY" "$OUT/"
+          cp "$DIR"/*.manifest "$OUT/" 2>/dev/null || true
+          cp .config.buildinfo "$OUT/"
+
+          {
+            echo "Device: CMCC RAX3000Me NAND"
+            echo "Profile: $DEVICE"
+            echo "Source: $SOURCE_REPO"
+            echo "Commit: $SOURCE_COMMIT"
+            echo "DTS base: mt7981b-cmcc-rax3000me"
+            echo "NAND: sudah digabung ke DTB dasar (overlay dikosongkan)"
+            echo "USB XHCI: $USB_XHCI"
+            echo "USB PHY: $USB_PHY"
+            echo "USB PHY port: $USB_PHY_PORT"
+            echo "LAN IP: $LAN_IP"
+            echo "Kernel: $KERNEL_VERSION"
+            echo "Wi-Fi: mt_wifi 7.6.7.3, firmware $WIFI_FIRMWARE"
+            echo "MAKE_JOBS: $MAKE_JOBS"
+            echo "Build date: $(date '+%Y-%m-%d %H:%M %Z')"
+            echo "Note: FIT/DTB checks do not prove bootloader compatibility."
+          } > "$OUT/BUILD_INFO.txt"
+
+          (
+            cd "$OUT"
+            sha256sum * > SHA256SUMS
+          )
+
+          ls -lh "$OUT"
+
+      # ============================================================
+      # LOG DAN CACHE
+      # ============================================================
+
+      - name: Unggah log jika gagal
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RAX3000Me-6.12.122-log-gagal
+          path: |
+            compile.log
+            fit-list.txt
+            recovery-list.txt
+            base.dtb
+            nand.dtbo
+            merged-nand.dts
+            nand-overlay.dts
+            meta.json
+            immortalwrt/.config
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Simpan cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .ccache
+            immortalwrt/dl
+          key: rax3000me-k122-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
+
+      # ============================================================
+      # ARTIFACT DAN RELEASE
+      # ============================================================
+
+      - name: Unggah artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RAX3000Me-6.12.122-NAND-USB3
+          path: output/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Publikasikan release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: RAX3000Me-6.12.122-${{ github.run_number }}
+          name: ImmortalWrt 25.12 RAX3000Me NAND (kernel 6.12.122)
+          body: |
+            Firmware khusus CMCC RAX3000Me NAND.
+
+            Source:
+            chasey-dev/immortalwrt-mt798x-rebase (25.12)
+
+            Commit:
+            ${{ env.SOURCE_COMMIT }}
+
+            Kernel:
+            ${{ env.KERNEL_VERSION }}
+
+            DTS:
+            mt7981b-cmcc-rax3000me
+
+            NAND:
+            sudah digabung ke DTB dasar
+
+            USB:
+            USB 3.0 XHCI dan PHY diperiksa dalam DTB dasar.
+
+            MediaTek:
+            - kmod-mt_wifi 7.6.7.3 (firmware ${{ env.WIFI_FIRMWARE }})
+            - kmod-conninfra
+
+            Modem:
+            - Quectel RM520N-GL
+            - ECM
+            - MBIM
+            - QMI
+            - USB serial
+
+            LuCI:
+            - Carbon
+            - 5G Modem
+
+            Monitoring:
+            - vnStat2
+            - vnstati2
+
+            Default LAN:
+            192.168.2.1
+
+            Catatan:
+            Pemeriksaan FIT dan DTB tidak menggantikan
+            pengujian kompatibilitas bootloader perangkat.
+          files: output/*
+          generate_release_notes: true
