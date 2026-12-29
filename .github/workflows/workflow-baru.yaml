@@ -50,20 +50,6 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      # ============================================================
-      # RUANG DISK HARUS DIBERSIHKAN SEBELUM CHECKOUT
-      # ============================================================
-
-      - name: Bersihkan ruang disk
-        uses: easimon/maximize-build-space@master
-        with:
-          root-reserve-mb: 8192
-          swap-size-mb: 4096
-          remove-dotnet: true
-          remove-android: true
-          remove-haskell: true
-          remove-codeql: true
-
       - name: Checkout repo workflow
         uses: actions/checkout@v4
 
@@ -135,108 +121,63 @@ jobs:
             rax3000me-
 
       # ============================================================
-      # PATCH PROFIL NAND
+      # GABUNGKAN OVERLAY NAND KE DTS DASAR
       # ============================================================
 
-      - name: Periksa dan patch profil NAND
+      - name: Gabungkan overlay NAND ke DTS RAX3000Me
         working-directory: immortalwrt
         shell: bash
         run: |
           set -euo pipefail
 
-          IMAGE_MK="target/linux/mediatek/image/filogic.mk"
-          MKITS="scripts/mkits.sh"
-          NAND_DTS="target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso"
-          BASE_DTS="target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts"
-
-          for f in "$IMAGE_MK" "$MKITS" "$NAND_DTS" "$BASE_DTS"; do
-            test -f "$f" || {
-              echo "::error::File source tidak ditemukan: $f"
-              exit 1
-            }
-          done
-
-          grep -Fq 'spi_nand@0' "$NAND_DTS"
-          grep -Fq 'label = "ubi"' "$NAND_DTS"
-          grep -Fq 'volname = "fit"' "$NAND_DTS"
-
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          path = Path("target/linux/mediatek/image/filogic.mk")
-          source = path.read_text()
+          dts = Path("target/linux/mediatek/dts")
+          base = dts / "mt7981b-cmcc-rax3000me.dts"
+          nand = dts / "mt7981b-cmcc-rax3000m-nand.dtso"
+          text = nand.read_text()
 
-          pattern = r"(define Device/cmcc_rax3000me\b.*?endef)"
-          match = re.search(pattern, source, re.S)
-
-          if not match:
-              raise SystemExit("Profil cmcc_rax3000me tidak ditemukan")
-
-          block = match.group(1)
-
-          old = "DEVICE_DTS_OVERLAY += mt7981b-cmcc-rax3000me-nousb"
-          new = "DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand"
-
-          if block.count(old) != 1:
-              raise SystemExit(
-                  "Baris overlay profil tidak sesuai. Build dihentikan."
-              )
-
-          block = block.replace(old, new, 1)
-
-          if "mt7981b-cmcc-rax3000me-nousb" in block:
-              raise SystemExit("Overlay nousb masih terpilih")
-
-          path.write_text(
-              source[:match.start()] + block + source[match.end():]
+          # Ubah tiap "fragment@N { target = <&x>; __overlay__ {...}; };"
+          # menjadi "&x {...};" supaya menjadi bagian DTB dasar.
+          pattern = re.compile(
+              r"^\tfragment@\d+ \{\n\t\ttarget = <&(\w+)>;\n"
+              r"\t\t__overlay__ \{\n(.*?)^\t\t\};\n\t\};$",
+              re.M | re.S,
           )
+          parts = pattern.findall(text)
+          if len(parts) != text.count("fragment@") or not parts:
+              raise SystemExit("Format overlay NAND berubah, build dihentikan")
 
-          print("Profil NAND dipilih.")
+          includes = re.findall(r"^#include .*$", text, re.M)
+          merged = "\n".join(includes) + "\n"
+          for target, body in parts:
+              merged += "\n&%s {\n%s};\n" % (target, body)
+          base.write_text(base.read_text() + "\n" + merged)
+
+          # U-Boot tetap meminta konfigurasi "...rax3000m-nand", jadi
+          # overlay-nya dipertahankan tetapi dikosongkan.
+          nand.write_text(
+              "// SPDX-License-Identifier: GPL-2.0-or-later OR MIT\n"
+              "/dts-v1/;\n/plugin/;\n\n/ {\n"
+              '\tcompatible = "cmcc,rax3000me", "mediatek,mt7981";\n};\n'
+          )
+          print("Digabung:", [t for t, _ in parts])
+
+          # Profil: hanya overlay NAND, tanpa overlay no-USB.
+          mk = Path("target/linux/mediatek/image/filogic.mk")
+          src = mk.read_text()
+          block = re.search(r"^define Device/cmcc_rax3000me\b.*?^endef", src, re.M | re.S)
+          old = "DEVICE_DTS_OVERLAY += mt7981b-cmcc-rax3000me-nousb"
+          if not block or block.group(0).count(old) != 1:
+              raise SystemExit("Profil cmcc_rax3000me berubah, build dihentikan")
+          new = block.group(0).replace(
+              old, "DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand")
+          mk.write_text(src[:block.start()] + new + src[block.end():])
           PY
 
-          # Patch konfigurasi FIT agar default config memuat
-          # base FDT dan NAND overlay.
-          python3 - <<'PY'
-          from pathlib import Path
-
-          path = Path("scripts/mkits.sh")
-          source = path.read_text()
-
-          needle = r'FDT_PROP="fdt = \"fdt${REFERENCE_CHAR}$FDTNUM\";"'
-
-          replacement = needle + r'''
-          if [ "$DEVICE" = "cmcc_rax3000me" ]; then
-              case " $DTOVERLAY " in
-                  *" mt7981b-cmcc-rax3000m-nand "*)
-                      FDT_PROP="fdt = \"fdt${REFERENCE_CHAR}$FDTNUM\", \"fdt-mt7981b-cmcc-rax3000m-nand\";"
-                      ;;
-                  *)
-                      echo "ERROR: Overlay NAND tidak ditemukan."
-                      exit 1
-                      ;;
-              esac
-          fi
-          '''
-
-          if source.count(needle) != 1:
-              raise SystemExit(
-                  "Format FDT_PROP berbeda dari yang diharapkan."
-              )
-
-          path.write_text(source.replace(needle, replacement, 1))
-          print("Patch mkits selesai.")
-          PY
-
-          grep -Fq \
-            'DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand' \
-            "$IMAGE_MK"
-
-          grep -Fq \
-            'fdt-mt7981b-cmcc-rax3000m-nand' \
-            "$MKITS"
-
-          echo "Patch profil selesai."
+          tail -n 40 target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts
 
       # ============================================================
       # FEEDS
@@ -372,7 +313,13 @@ jobs:
             'CONFIG_CCACHE=y' \
             "CONFIG_CCACHE_DIR=\"$CCACHE_DIR\"" >> .config
 
+          # Bangun juga recovery (initramfs)
+          sed -i -E '/^(# )?CONFIG_TARGET_ROOTFS_INITRAMFS[ =]/d' .config
+          echo 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' >> .config
+
           make defconfig
+
+          grep -q '^CONFIG_TARGET_ROOTFS_INITRAMFS=y$' .config
 
           echo "===== PROFILE ====="
           grep -E '^CONFIG_TARGET_mediatek_filogic_DEVICE_' .config
@@ -487,30 +434,16 @@ jobs:
           grep -Fq "Default Configuration: 'config-1'" \
             "$GITHUB_WORKSPACE/fit-list.txt"
 
-          grep -Fq 'fdt-mt7981b-cmcc-rax3000m-nand' \
-            "$GITHUB_WORKSPACE/fit-list.txt"
+          grep -Fq '(mt7981b-cmcc-rax3000m-nand)' \
+            "$GITHUB_WORKSPACE/fit-list.txt" || {
+              echo "::error::Konfigurasi yang diminta U-Boot tidak ada."
+              exit 1
+            }
 
-          if grep -Fq 'mt7981b-cmcc-rax3000me-nousb' \
-            "$GITHUB_WORKSPACE/fit-list.txt"; then
+          if grep -Fq 'rax3000me-nousb' "$GITHUB_WORKSPACE/fit-list.txt"; then
             echo "::error::Overlay nousb masih ada."
             exit 1
           fi
-
-          awk '
-            /Configuration [0-9]+ \(config-1\)/ { show=1 }
-            show { print }
-            show && /Configuration [0-9]+ \(/ &&
-              !/\(config-1\)/ { exit }
-          ' "$GITHUB_WORKSPACE/fit-list.txt" \
-            > "$GITHUB_WORKSPACE/default-config.txt"
-
-          cat "$GITHUB_WORKSPACE/default-config.txt"
-
-          grep -Fq 'fdt-1' \
-            "$GITHUB_WORKSPACE/default-config.txt"
-
-          grep -Fq 'fdt-mt7981b-cmcc-rax3000m-nand' \
-            "$GITHUB_WORKSPACE/default-config.txt"
 
           get_fit_index() {
             sed -nE \
@@ -530,14 +463,21 @@ jobs:
           dumpimage -T flat_dt -p "$NAND_INDEX" \
             -o "$GITHUB_WORKSPACE/nand.dtbo" "$IMAGE"
 
-          fdtoverlay \
-            -i "$GITHUB_WORKSPACE/base.dtb" \
-            -o "$GITHUB_WORKSPACE/merged-nand.dtb" \
-            "$GITHUB_WORKSPACE/nand.dtbo"
-
-          dtc -I dtb -O dts \
-            "$GITHUB_WORKSPACE/merged-nand.dtb" \
+          # DTB dasar diperiksa TANPA overlay, sama seperti recovery
+          dtc -q -I dtb -O dts "$GITHUB_WORKSPACE/base.dtb" \
             > "$GITHUB_WORKSPACE/merged-nand.dts"
+
+          dtc -q -I dtb -O dts "$GITHUB_WORKSPACE/nand.dtbo" \
+            > "$GITHUB_WORKSPACE/nand-overlay.dts"
+          if grep -q 'fragment@' "$GITHUB_WORKSPACE/nand-overlay.dts"; then
+            echo "::error::Overlay NAND seharusnya kosong."
+            exit 1
+          fi
+
+          fdtget "$GITHUB_WORKSPACE/base.dtb" /chosen rootdisk >/dev/null || {
+            echo "::error::rootdisk tidak ada di DTB dasar."
+            exit 1
+          }
 
           MERGED="$GITHUB_WORKSPACE/merged-nand.dts"
 
@@ -549,7 +489,7 @@ jobs:
             'label = "fip"' \
             'label = "ubi"' \
             'volname = "fit"' \
-            'rootdisk ='
+            'airoha,an8855'
           do
             grep -Fq "$token" "$MERGED" || {
               echo "::error::DTB gabungan tidak memiliki $token"
@@ -558,15 +498,15 @@ jobs:
           done
 
           USB_XHCI=$(fdtget -t s \
-            "$GITHUB_WORKSPACE/merged-nand.dtb" \
+            "$GITHUB_WORKSPACE/base.dtb" \
             /soc/usb@11200000 status)
 
           USB_PHY=$(fdtget -t s \
-            "$GITHUB_WORKSPACE/merged-nand.dtb" \
+            "$GITHUB_WORKSPACE/base.dtb" \
             /soc/usb-phy@11e10000 status)
 
           USB_PHY_PORT=$(fdtget -t s \
-            "$GITHUB_WORKSPACE/merged-nand.dtb" \
+            "$GITHUB_WORKSPACE/base.dtb" \
             /soc/usb-phy@11e10000/usb-phy@700 status)
 
           echo "USB XHCI: $USB_XHCI"
@@ -594,9 +534,40 @@ jobs:
             exit 1
           fi
 
+          # Recovery harus memakai DTB yang identik dengan sysupgrade
+          RECOVERY=$(find "$DIR" -maxdepth 1 -type f \
+            -name "*${DEVICE}-initramfs-recovery.itb" -print -quit)
+
+          test -n "$RECOVERY" || {
+            echo "::error::recovery.itb tidak ditemukan."
+            ls -lah "$DIR"
+            exit 1
+          }
+
+          dumpimage -l "$RECOVERY" | \
+            tee "$GITHUB_WORKSPACE/recovery-list.txt"
+
+          grep -Fq "Default Configuration: 'config-1'" \
+            "$GITHUB_WORKSPACE/recovery-list.txt"
+
+          RECOVERY_INDEX=$(sed -nE \
+            's/^[[:space:]]*Image ([0-9]+) \(fdt-1\).*/\1/p' \
+            "$GITHUB_WORKSPACE/recovery-list.txt" | head -n 1)
+          test -n "$RECOVERY_INDEX"
+
+          dumpimage -T flat_dt -p "$RECOVERY_INDEX" \
+            -o "$GITHUB_WORKSPACE/recovery.dtb" "$RECOVERY"
+
+          cmp "$GITHUB_WORKSPACE/recovery.dtb" \
+              "$GITHUB_WORKSPACE/base.dtb" || {
+            echo "::error::DTB recovery dan sysupgrade berbeda."
+            exit 1
+          }
+          echo "DTB recovery = DTB sysupgrade"
+
           OUT="$GITHUB_WORKSPACE/output"
 
-          cp "$IMAGE" "$OUT/"
+          cp "$IMAGE" "$RECOVERY" "$OUT/"
           cp "$DIR"/*.manifest "$OUT/" 2>/dev/null || true
           cp .config.buildinfo "$OUT/"
 
@@ -606,7 +577,7 @@ jobs:
             echo "Source: $SOURCE_REPO"
             echo "Commit: $SOURCE_COMMIT"
             echo "DTS base: mt7981b-cmcc-rax3000me"
-            echo "NAND overlay: mt7981b-cmcc-rax3000m-nand"
+            echo "NAND: sudah digabung ke DTB dasar (overlay dikosongkan)"
             echo "USB XHCI: $USB_XHCI"
             echo "USB PHY: $USB_PHY"
             echo "USB PHY port: $USB_PHY_PORT"
@@ -636,11 +607,11 @@ jobs:
           path: |
             compile.log
             fit-list.txt
-            default-config.txt
+            recovery-list.txt
             base.dtb
             nand.dtbo
-            merged-nand.dtb
             merged-nand.dts
+            nand-overlay.dts
             meta.json
             immortalwrt/.config
           if-no-files-found: ignore
@@ -688,11 +659,11 @@ jobs:
             DTS:
             mt7981b-cmcc-rax3000me
 
-            NAND overlay:
-            mt7981b-cmcc-rax3000m-nand
+            NAND:
+            sudah digabung ke DTB dasar
 
             USB:
-            USB 3.0 XHCI dan PHY diperiksa dalam DTB gabungan.
+            USB 3.0 XHCI dan PHY diperiksa dalam DTB dasar.
 
             MediaTek:
             - kmod-mt_wifi
