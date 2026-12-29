@@ -581,7 +581,8 @@ jobs:
 
           OUT="$GITHUB_WORKSPACE/output"
 
-          cp "$IMAGE" "$RECOVERY" "$OUT/"
+          cp "$RECOVERY" "$OUT/recovery.itb"
+          cp "$IMAGE" "$OUT/sysupgrade.itb"
           cp "$DIR"/*.manifest "$OUT/" 2>/dev/null || true
           cp .config.buildinfo "$OUT/"
 
