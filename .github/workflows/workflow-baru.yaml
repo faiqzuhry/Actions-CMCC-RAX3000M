@@ -1,4 +1,3 @@
-
 name: Build final RAX3000Me ImmortalWrt 25.12 NAND USB
 
 on:
@@ -51,22 +50,9 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Checkout repo workflow
-        uses: actions/checkout@v4
-
-      - name: Pasang dependensi
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
-            gettext git libncurses-dev libssl-dev python3 python3-dev \
-            python3-setuptools libpython3-dev swig rsync unzip zlib1g-dev \
-            file wget curl jq xsltproc device-tree-compiler libelf-dev \
-            u-boot-tools ccache zstd liblzma-dev libzstd-dev \
-            libtool-bin autopoint autoconf automake cmake ninja-build \
-            pkg-config
-          sudo apt-get clean
-          df -h /
+      # ============================================================
+      # RUANG DISK HARUS DIBERSIHKAN SEBELUM CHECKOUT
+      # ============================================================
 
       - name: Bersihkan ruang disk
         uses: easimon/maximize-build-space@master
@@ -78,19 +64,62 @@ jobs:
           remove-haskell: true
           remove-codeql: true
 
-      - name: Clone source
+      - name: Checkout repo workflow
+        uses: actions/checkout@v4
+
+      - name: Verifikasi file konfigurasi
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Workspace: $GITHUB_WORKSPACE"
+          echo "Config: $CONFIG_FILE"
+
+          test -f "$GITHUB_WORKSPACE/$CONFIG_FILE" || {
+            echo "::error::File konfigurasi tidak ditemukan setelah checkout."
+            echo "Isi folder rax3000m:"
+            find "$GITHUB_WORKSPACE/rax3000m" -maxdepth 4 -type f || true
+            exit 1
+          }
+
+          echo "File konfigurasi ditemukan."
+          ls -lh "$GITHUB_WORKSPACE/$CONFIG_FILE"
+
+      - name: Pasang dependensi
+        run: |
+          sudo apt-get update
+
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git \
+            libncurses-dev libssl-dev python3 python3-dev \
+            python3-setuptools libpython3-dev swig rsync \
+            unzip zlib1g-dev file wget curl jq xsltproc \
+            device-tree-compiler libelf-dev u-boot-tools \
+            ccache zstd liblzma-dev libzstd-dev \
+            libtool-bin autopoint autoconf automake \
+            cmake ninja-build pkg-config
+
+          sudo apt-get clean
+          df -h /
+
+      # ============================================================
+      # SOURCE
+      # ============================================================
+
+      - name: Clone source ImmortalWrt
         shell: bash
         run: |
           set -euo pipefail
 
           git clone "$SOURCE_REPO" immortalwrt
-          cd immortalwrt
 
+          cd immortalwrt
           git checkout --detach "$SOURCE_COMMIT"
 
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
 
-          echo "===== SOURCE COMMIT ====="
+          echo "===== SOURCE ====="
           git log -1 --oneline
           git rev-parse HEAD
 
@@ -100,16 +129,16 @@ jobs:
           path: |
             .ccache
             immortalwrt/dl
-          key: rax3000me-build5-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
+          key: rax3000me-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
           restore-keys: |
-            rax3000me-build5-${{ env.SOURCE_COMMIT }}-
-            rax3000me-build5-
+            rax3000me-${{ env.SOURCE_COMMIT }}-
+            rax3000me-
 
       # ============================================================
-      # PERBAIKAN UTAMA FIT NAND
+      # PATCH PROFIL NAND
       # ============================================================
 
-      - name: Perbaiki pemilihan overlay NAND pada FIT
+      - name: Periksa dan patch profil NAND
         working-directory: immortalwrt
         shell: bash
         run: |
@@ -120,22 +149,17 @@ jobs:
           NAND_DTS="target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso"
           BASE_DTS="target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts"
 
-          test -f "$IMAGE_MK"
-          test -f "$MKITS"
-          test -f "$NAND_DTS"
-          test -f "$BASE_DTS"
-
-          echo "===== VERIFY SOURCE DTS ====="
+          for f in "$IMAGE_MK" "$MKITS" "$NAND_DTS" "$BASE_DTS"; do
+            test -f "$f" || {
+              echo "::error::File source tidak ditemukan: $f"
+              exit 1
+            }
+          done
 
           grep -Fq 'spi_nand@0' "$NAND_DTS"
           grep -Fq 'label = "ubi"' "$NAND_DTS"
           grep -Fq 'volname = "fit"' "$NAND_DTS"
 
-          echo "NAND overlay source ditemukan."
-
-          # Ganti overlay bawaan RAX3000Me.
-          # Hanya NAND yang dipilih.
-          # Overlay nousb tidak digunakan.
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -156,8 +180,7 @@ jobs:
 
           if block.count(old) != 1:
               raise SystemExit(
-                  "Isi overlay RAX3000Me berbeda dari yang diharapkan. "
-                  "Build dihentikan agar tidak mengubah profil yang salah."
+                  "Baris overlay profil tidak sesuai. Build dihentikan."
               )
 
           block = block.replace(old, new, 1)
@@ -165,19 +188,15 @@ jobs:
           if "mt7981b-cmcc-rax3000me-nousb" in block:
               raise SystemExit("Overlay nousb masih terpilih")
 
-          updated = source[:match.start()] + block + source[match.end():]
-          path.write_text(updated)
+          path.write_text(
+              source[:match.start()] + block + source[match.end():]
+          )
 
-          print("Profil RAX3000Me sekarang memilih overlay NAND saja.")
+          print("Profil NAND dipilih.")
           PY
 
-          # Ubah FIT agar konfigurasi utama memuat:
-          # FDT dasar + overlay NAND.
-          #
-          # Format ini adalah format FIT multi-FDT:
-          # fdt = "fdt-1", "fdt-overlay";
-          #
-          # U-Boot menerapkan overlay ke FDT dasar saat boot.
+          # Patch konfigurasi FIT agar default config memuat
+          # base FDT dan NAND overlay.
           python3 - <<'PY'
           from pathlib import Path
 
@@ -193,7 +212,7 @@ jobs:
                       FDT_PROP="fdt = \"fdt${REFERENCE_CHAR}$FDTNUM\", \"fdt-mt7981b-cmcc-rax3000m-nand\";"
                       ;;
                   *)
-                      echo "ERROR: Overlay NAND tidak ditemukan dalam DTOVERLAY."
+                      echo "ERROR: Overlay NAND tidak ditemukan."
                       exit 1
                       ;;
               esac
@@ -202,36 +221,25 @@ jobs:
 
           if source.count(needle) != 1:
               raise SystemExit(
-                  "Baris FDT_PROP pada scripts/mkits.sh tidak sesuai. "
-                  "Build dihentikan."
+                  "Format FDT_PROP berbeda dari yang diharapkan."
               )
 
-          source = source.replace(needle, replacement, 1)
-          path.write_text(source)
-
-          print("FIT default config akan memuat DTB dasar dan overlay NAND.")
+          path.write_text(source.replace(needle, replacement, 1))
+          print("Patch mkits selesai.")
           PY
-
-          echo "===== VERIFY PROFILE ====="
-
-          sed -n \
-            '/^define Device\/cmcc_rax3000me/,/^endef/p' \
-            "$IMAGE_MK"
 
           grep -Fq \
             'DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-nand' \
             "$IMAGE_MK"
 
-          echo "===== VERIFY MKITS PATCH ====="
+          grep -Fq \
+            'fdt-mt7981b-cmcc-rax3000m-nand' \
+            "$MKITS"
 
-          grep -n -A 12 'FDT_PROP=' "$MKITS"
-
-          grep -Fq 'fdt-mt7981b-cmcc-rax3000m-nand' "$MKITS"
-
-          echo "Perbaikan FIT selesai."
+          echo "Patch profil selesai."
 
       # ============================================================
-      # FEEDS DAN PAKET
+      # FEEDS
       # ============================================================
 
       - name: Siapkan feeds
@@ -251,25 +259,29 @@ jobs:
           ./scripts/feeds install -a
           ./scripts/feeds install -p modem -a
 
-      - name: Tambah paket custom
+      # ============================================================
+      # PAKET CUSTOM
+      # ============================================================
+
+      - name: Tambah Netmonitor dan Carbon
         working-directory: immortalwrt
         shell: bash
         run: |
           set -euo pipefail
 
           mkdir -p package/custom
-          src=$(mktemp -d)
+          SRC="$(mktemp -d)"
 
           git clone --depth 1 -b "$NETMONITOR_TAG" \
-            "$NETMONITOR_REPO" "$src/netmonitor"
+            "$NETMONITOR_REPO" "$SRC/netmonitor"
 
           git clone --depth 1 \
-            "$CARBON_REPO" "$src/carbon"
+            "$CARBON_REPO" "$SRC/carbon"
 
-          cp -a "$src/netmonitor" \
+          cp -a "$SRC/netmonitor" \
             package/custom/luci-app-netmonitor
 
-          cp -a "$src/carbon" \
+          cp -a "$SRC/carbon" \
             package/custom/luci-theme-carbon
 
           rm -rf package/custom/luci-app-netmonitor/.git
@@ -285,10 +297,9 @@ jobs:
               's|^include \.\./\.\./luci\.mk|include $(TOPDIR)/feeds/luci/luci.mk|' \
               "$dir/Makefile"
 
-            rm -rf package/feeds/*/"$(basename "$dir")"
+            rm -rf "package/feeds/luci/$(basename "$dir")"
           done
 
-          echo "Paket custom:"
           find package/custom -maxdepth 2 -name Makefile -print
 
       # ============================================================
@@ -301,34 +312,32 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -f "$GITHUB_WORKSPACE/$CONFIG_FILE" || {
-            echo "::error::File konfigurasi tidak ditemukan: $CONFIG_FILE"
-            exit 1
-          }
+          test -f "$GITHUB_WORKSPACE/$CONFIG_FILE"
 
           cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
 
-          # Pilih profil CMCC RAX3000Me.
+          # Pilih profil RAX3000Me.
           sed -i \
             -e "s/DEVICE_cmcc_rax3000m=y/DEVICE_$DEVICE=y/" \
             -e "s/\"DEVICE_cmcc_rax3000m\"/\"DEVICE_$DEVICE\"/" \
             .config
 
-          # Hapus paket yang tidak digunakan.
+          # Hapus paket yang tidak dipakai.
           sed -i -E \
             '/^CONFIG_PACKAGE_[^=]*(samba4|luci-app-samba|nikki|bandix|luci-app-wol|luci-app-openvpn-server|argon|openvpn|hd-idle|tailscale|openclash|tinyfm|speedtest-onyx)[^=]*=/Id' \
             .config
 
+          # Aktifkan paket yang dibutuhkan.
           for pkg in $PACKAGES; do
             echo "CONFIG_PACKAGE_$pkg=y" >> .config
           done
 
-          # Pertahankan dukungan MediaTek Conninfra.
-          echo "CONFIG_MTK_CONNINFRA_APSOC=y" >> .config
-          echo "CONFIG_MTK_CONNINFRA_APSOC_MT7981=y" >> .config
+          echo 'CONFIG_MTK_CONNINFRA_APSOC=y' >> .config
+          echo 'CONFIG_MTK_CONNINFRA_APSOC_MT7981=y' >> .config
 
-          # IP LAN bawaan.
-          sed -i "s/192\.168\.1\.1/$LAN_IP/g" \
+          # LAN IP.
+          sed -i \
+            "s/192\.168\.1\.1/$LAN_IP/g" \
             package/base-files/files/bin/config_generate
 
           # NTP.
@@ -344,7 +353,7 @@ jobs:
           echo 'net.netfilter.nf_conntrack_max=65535' \
             > files/etc/sysctl.d/99-custom.conf
 
-          # Tema Carbon.
+          # Carbon.
           cat > files/etc/uci-defaults/99-carbon-theme <<'EOF'
           #!/bin/sh
           uci -q set luci.main.mediaurlbase='/luci-static/carbon'
@@ -365,46 +374,25 @@ jobs:
 
           make defconfig
 
-          echo "===== TARGET PROFILE ====="
+          echo "===== PROFILE ====="
           grep -E '^CONFIG_TARGET_mediatek_filogic_DEVICE_' .config
 
           grep -q \
             "^CONFIG_TARGET_mediatek_filogic_DEVICE_$DEVICE=y$" \
-            .config || {
-              echo "::error::Profil $DEVICE tidak terpilih"
-              exit 1
-            }
+            .config
 
-          echo "===== VERIFY PACKAGES ====="
-
-          missing=0
+          echo "===== PACKAGE CHECK ====="
 
           for pkg in $PACKAGES; do
-            if ! grep -q "^CONFIG_PACKAGE_$pkg=y$" .config; then
+            grep -q "^CONFIG_PACKAGE_$pkg=y$" .config || {
               echo "::error::Paket tidak terpilih: $pkg"
-              missing=1
-            fi
+              exit 1
+            }
           done
 
-          if [ "$missing" -ne 0 ]; then
-            exit 1
-          fi
-
-          echo "===== VERIFY USB 3.0 ====="
-
-          grep -q '^CONFIG_PACKAGE_kmod-usb3=y$' .config || {
-            echo "::error::kmod-usb3 tidak terpilih"
-            exit 1
-          }
-
-          echo "USB 3.0 package OK."
-
-          echo "===== VERIFY MTK WIFI ====="
-
+          grep -q '^CONFIG_PACKAGE_kmod-usb3=y$' .config
           grep -q '^CONFIG_PACKAGE_kmod-mt_wifi=y$' .config
-          grep -q '^CONFIG_PACKAGE_kmod-conninfra=y$'
-
-          echo "MTK Wi-Fi package OK."
+          grep -q '^CONFIG_PACKAGE_kmod-conninfra=y$' .config
 
           cp .config .config.buildinfo
 
@@ -419,7 +407,7 @@ jobs:
           limit-access-to-actor: true
 
       # ============================================================
-      # BUILD
+      # DOWNLOAD DAN COMPILE
       # ============================================================
 
       - name: Unduh source paket
@@ -438,7 +426,7 @@ jobs:
 
           make download -j"$MAKE_JOBS" V=s
 
-      - name: Compile
+      - name: Compile firmware
         working-directory: immortalwrt
         shell: bash
         run: |
@@ -446,21 +434,17 @@ jobs:
 
           echo "===== BUILD START ====="
           date
-
-          echo "===== RESOURCE ====="
           nproc
           free -h
           df -h .
 
-          echo "===== CCACHE BEFORE ====="
           ccache --show-stats
 
           set -o pipefail
 
           make -j"$MAKE_JOBS" V=s 2>&1 | \
             tee "$GITHUB_WORKSPACE/compile.log" || {
-              echo "Build paralel gagal."
-              echo "Mencoba ulang dengan satu pekerjaan."
+              echo "Build paralel gagal. Coba ulang satu pekerjaan."
 
               make -j1 V=s 2>&1 | \
                 tee "$GITHUB_WORKSPACE/compile.log"
@@ -468,14 +452,13 @@ jobs:
 
           echo "===== BUILD FINISHED ====="
           date
-
           ccache --show-stats
 
       # ============================================================
-      # VERIFIKASI FIT DAN DTB
+      # VERIFIKASI IMAGE
       # ============================================================
 
-      - name: Periksa FIT NAND dan USB 3.0
+      - name: Periksa FIT NAND dan USB
         working-directory: immortalwrt
         shell: bash
         run: |
@@ -488,115 +471,69 @@ jobs:
             -print -quit)
 
           test -n "$IMAGE" || {
-            echo "::error::sysupgrade.itb tidak ditemukan"
+            echo "::error::Image sysupgrade tidak ditemukan."
             ls -lah "$DIR"
             exit 1
           }
 
+          mkdir -p "$GITHUB_WORKSPACE/output"
+
           echo "===== IMAGE ====="
           ls -lh "$IMAGE"
 
-          echo "===== FIT CONTENT ====="
-          dumpimage -l "$IMAGE" | tee "$GITHUB_WORKSPACE/fit-list.txt"
+          dumpimage -l "$IMAGE" | \
+            tee "$GITHUB_WORKSPACE/fit-list.txt"
 
-          # Konfigurasi default wajib config-1.
           grep -Fq "Default Configuration: 'config-1'" \
-            "$GITHUB_WORKSPACE/fit-list.txt" || {
-              echo "::error::Default FIT bukan config-1"
-              exit 1
-            }
+            "$GITHUB_WORKSPACE/fit-list.txt"
 
-          # Overlay NAND harus ada.
           grep -Fq 'fdt-mt7981b-cmcc-rax3000m-nand' \
-            "$GITHUB_WORKSPACE/fit-list.txt" || {
-              echo "::error::FDT overlay NAND tidak ada"
-              exit 1
-            }
+            "$GITHUB_WORKSPACE/fit-list.txt"
 
-          # Overlay nousb tidak boleh ikut.
           if grep -Fq 'mt7981b-cmcc-rax3000me-nousb' \
             "$GITHUB_WORKSPACE/fit-list.txt"; then
-            echo "::error::Overlay nousb masih ada di FIT"
+            echo "::error::Overlay nousb masih ada."
             exit 1
           fi
 
-          # Ambil konfigurasi config-1 dari daftar FIT.
           awk '
-            /Configuration [0-9]+ \(config-1\)/ {
-              show=1
-            }
-            show {
-              print
-            }
+            /Configuration [0-9]+ \(config-1\)/ { show=1 }
+            show { print }
             show && /Configuration [0-9]+ \(/ &&
-              !/\(config-1\)/ {
-              exit
-            }
+              !/\(config-1\)/ { exit }
           ' "$GITHUB_WORKSPACE/fit-list.txt" \
             > "$GITHUB_WORKSPACE/default-config.txt"
 
-          echo "===== DEFAULT CONFIGURATION ====="
           cat "$GITHUB_WORKSPACE/default-config.txt"
 
-          # Pastikan konfigurasi default menunjuk ke base FDT
-          # dan overlay NAND sekaligus.
           grep -Fq 'fdt-1' \
-            "$GITHUB_WORKSPACE/default-config.txt" || {
-              echo "::error::Base FDT tidak ditemukan di config-1"
-              exit 1
-            }
+            "$GITHUB_WORKSPACE/default-config.txt"
 
           grep -Fq 'fdt-mt7981b-cmcc-rax3000m-nand' \
-            "$GITHUB_WORKSPACE/default-config.txt" || {
-              echo "::error::Overlay NAND tidak direferensikan config-1"
-              exit 1
-            }
+            "$GITHUB_WORKSPACE/default-config.txt"
 
-          # Cari indeks image FDT dari FIT.
           get_fit_index() {
-            local name="$1"
-
             sed -nE \
-              "s/^[[:space:]]*Image ([0-9]+) \\(${name}\\).*/\\1/p" \
-              "$GITHUB_WORKSPACE/fit-list.txt" \
-              | head -n 1
+              "s/^[[:space:]]*Image ([0-9]+) \\($1\\).*/\\1/p" \
+              "$GITHUB_WORKSPACE/fit-list.txt" | head -n 1
           }
 
           BASE_INDEX=$(get_fit_index "fdt-1")
           NAND_INDEX=$(get_fit_index "fdt-mt7981b-cmcc-rax3000m-nand")
 
-          test -n "$BASE_INDEX" || {
-            echo "::error::Indeks base FDT tidak ditemukan"
-            exit 1
-          }
+          test -n "$BASE_INDEX"
+          test -n "$NAND_INDEX"
 
-          test -n "$NAND_INDEX" || {
-            echo "::error::Indeks overlay NAND tidak ditemukan"
-            exit 1
-          }
-
-          echo "Base FDT index: $BASE_INDEX"
-          echo "NAND FDT index: $NAND_INDEX"
-
-          # Ekstrak DTB dan DTBO dari FIT.
           dumpimage -T flat_dt -p "$BASE_INDEX" \
             -o "$GITHUB_WORKSPACE/base.dtb" "$IMAGE"
 
           dumpimage -T flat_dt -p "$NAND_INDEX" \
             -o "$GITHUB_WORKSPACE/nand.dtbo" "$IMAGE"
 
-          test -s "$GITHUB_WORKSPACE/base.dtb"
-          test -s "$GITHUB_WORKSPACE/nand.dtbo"
-
-          # Terapkan overlay untuk memverifikasi hasil akhir.
           fdtoverlay \
             -i "$GITHUB_WORKSPACE/base.dtb" \
             -o "$GITHUB_WORKSPACE/merged-nand.dtb" \
             "$GITHUB_WORKSPACE/nand.dtbo"
-
-          test -s "$GITHUB_WORKSPACE/merged-nand.dtb"
-
-          echo "===== VERIFY MERGED NAND DTB ====="
 
           dtc -I dtb -O dts \
             "$GITHUB_WORKSPACE/merged-nand.dtb" \
@@ -615,13 +552,10 @@ jobs:
             'rootdisk ='
           do
             grep -Fq "$token" "$MERGED" || {
-              echo "::error::DTB gabungan tidak memiliki: $token"
+              echo "::error::DTB gabungan tidak memiliki $token"
               exit 1
             }
-            echo "OK: $token"
           done
-
-          echo "===== VERIFY USB PHY ====="
 
           USB_XHCI=$(fdtget -t s \
             "$GITHUB_WORKSPACE/merged-nand.dtb" \
@@ -635,62 +569,52 @@ jobs:
             "$GITHUB_WORKSPACE/merged-nand.dtb" \
             /soc/usb-phy@11e10000/usb-phy@700 status)
 
-          echo "XHCI     : $USB_XHCI"
-          echo "USB PHY  : $USB_PHY"
-          echo "PHY port : $USB_PHY_PORT"
+          echo "USB XHCI: $USB_XHCI"
+          echo "USB PHY: $USB_PHY"
+          echo "USB PHY port: $USB_PHY_PORT"
 
           test "$USB_XHCI" = "okay"
           test "$USB_PHY" = "okay"
           test "$USB_PHY_PORT" = "okay"
 
-          echo "USB 3.0 DTB status OK."
-
-          # Verifikasi metadata perangkat.
           staging_dir/host/bin/fwtool \
             -i "$GITHUB_WORKSPACE/meta.json" "$IMAGE"
 
           grep -q 'cmcc,rax3000me' \
-            "$GITHUB_WORKSPACE/meta.json" || {
-              echo "::error::Metadata bukan RAX3000Me"
-              cat "$GITHUB_WORKSPACE/meta.json"
-              exit 1
-            }
+            "$GITHUB_WORKSPACE/meta.json"
 
-          # Pastikan image tidak melebihi kapasitas UBI.
           IMAGE_SIZE=$(stat -c '%s' "$IMAGE")
           NAND_UBI_SIZE=$((0x7200000))
 
-          echo "Image size : $IMAGE_SIZE bytes"
-          echo "UBI size   : $NAND_UBI_SIZE bytes"
+          echo "Image size: $IMAGE_SIZE"
+          echo "UBI size: $NAND_UBI_SIZE"
 
           if [ "$IMAGE_SIZE" -ge "$NAND_UBI_SIZE" ]; then
-            echo "::error::Ukuran image melebihi partisi UBI"
+            echo "::error::Image melebihi ukuran partisi UBI."
             exit 1
           fi
 
-          # Simpan hasil.
           OUT="$GITHUB_WORKSPACE/output"
-          mkdir -p "$OUT"
 
           cp "$IMAGE" "$OUT/"
           cp "$DIR"/*.manifest "$OUT/" 2>/dev/null || true
           cp .config.buildinfo "$OUT/"
 
           {
-            echo "Perangkat : CMCC RAX3000Me NAND"
-            echo "Profil    : $DEVICE"
-            echo "DTS dasar : mt7981b-cmcc-rax3000me"
-            echo "Overlay   : mt7981b-cmcc-rax3000m-nand"
-            echo "USB XHCI  : $USB_XHCI"
-            echo "USB PHY   : $USB_PHY"
-            echo "PHY port  : $USB_PHY_PORT"
-            echo "FIT       : config-1 memakai base + NAND overlay"
-            echo "Source    : $SOURCE_REPO"
-            echo "Commit    : $SOURCE_COMMIT"
-            echo "LAN IP    : $LAN_IP"
-            echo "Kernel    : 6.12.87 source branch"
-            echo "MAKE_JOBS : $MAKE_JOBS"
-            echo "Tanggal   : $(date '+%Y-%m-%d %H:%M %Z')"
+            echo "Device: CMCC RAX3000Me NAND"
+            echo "Profile: $DEVICE"
+            echo "Source: $SOURCE_REPO"
+            echo "Commit: $SOURCE_COMMIT"
+            echo "DTS base: mt7981b-cmcc-rax3000me"
+            echo "NAND overlay: mt7981b-cmcc-rax3000m-nand"
+            echo "USB XHCI: $USB_XHCI"
+            echo "USB PHY: $USB_PHY"
+            echo "USB PHY port: $USB_PHY_PORT"
+            echo "LAN IP: $LAN_IP"
+            echo "Kernel source: 6.12.87"
+            echo "MAKE_JOBS: $MAKE_JOBS"
+            echo "Build date: $(date '+%Y-%m-%d %H:%M %Z')"
+            echo "Note: FIT/DTB checks do not prove bootloader compatibility."
           } > "$OUT/BUILD_INFO.txt"
 
           (
@@ -698,18 +622,17 @@ jobs:
             sha256sum * > SHA256SUMS
           )
 
-          echo "===== OUTPUT ====="
           ls -lh "$OUT"
 
       # ============================================================
       # LOG DAN CACHE
       # ============================================================
 
-      - name: Unggah log kalau gagal
+      - name: Unggah log jika gagal
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: RAX3000Me-Build5-log-gagal
+          name: RAX3000Me-Build-log-gagal
           path: |
             compile.log
             fit-list.txt
@@ -731,7 +654,7 @@ jobs:
           path: |
             .ccache
             immortalwrt/dl
-          key: rax3000me-build5-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
+          key: rax3000me-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}
 
       # ============================================================
       # ARTIFACT DAN RELEASE
@@ -741,7 +664,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: RAX3000Me-Build5-NAND-USB3
+          name: RAX3000Me-Build-NAND-USB3
           path: output/*
           if-no-files-found: error
           compression-level: 0
@@ -751,8 +674,8 @@ jobs:
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: RAX3000Me-Build5-${{ github.run_number }}
-          name: ImmortalWrt 25.12 RAX3000Me NAND Build 5
+          tag_name: RAX3000Me-Build-${{ github.run_number }}
+          name: ImmortalWrt 25.12 RAX3000Me NAND Build
           body: |
             Firmware khusus CMCC RAX3000Me NAND.
 
@@ -762,17 +685,14 @@ jobs:
             Commit:
             5682ac8787f65e56a2d6555440a687535f59531b
 
-            DTS dasar:
+            DTS:
             mt7981b-cmcc-rax3000me
 
-            Overlay NAND:
+            NAND overlay:
             mt7981b-cmcc-rax3000m-nand
 
-            FIT:
-            Default config-1 memuat base FDT dan overlay NAND.
-
             USB:
-            USB 3.0 XHCI dan PHY harus berstatus okay.
+            USB 3.0 XHCI dan PHY diperiksa dalam DTB gabungan.
 
             MediaTek:
             - kmod-mt_wifi
@@ -797,12 +717,8 @@ jobs:
             Default LAN:
             192.168.2.1
 
-            Kernel source:
-            6.12.87
-
             Catatan:
-            Periksa BUILD_INFO.txt dan SHA256SUMS.
-            Verifikasi build tidak menggantikan pengujian
-            kompatibilitas bootloader pada perangkat sebenarnya.
+            Pemeriksaan FIT dan DTB tidak menggantikan
+            pengujian kompatibilitas bootloader perangkat.
           files: output/*
           generate_release_notes: true
