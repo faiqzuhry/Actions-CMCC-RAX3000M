@@ -1,4 +1,4 @@
-name: RAX3000Me ImmortalWrt 25.12 Kernel 6.12.122
+name: RAX3000Me ImmortalWrt 25.12.3 MTK
 
 on:
   workflow_dispatch:
@@ -12,13 +12,16 @@ permissions:
   contents: write
 
 concurrency:
-  group: rax3000me-6.12.122
+  group: rax3000me-25.12.3
   cancel-in-progress: false
 
 env:
   DEVICE: cmcc_rax3000me
   SOURCE_REPO: https://github.com/chasey-dev/immortalwrt-mt798x-rebase.git
-  SOURCE_COMMIT: 0d8b624d6d33f7ba371086734201870839bef5de
+  SOURCE_COMMIT: 907179cbd514dc1eb4e23b9f31908fe651c57e62
+  RELEASE_REPO: https://github.com/immortalwrt/immortalwrt.git
+  RELEASE_TAG: v25.12.3
+  RELEASE_COMMIT: cc895f1679a728eb0a7eb8d4bdfd936252ee95a5
   KERNEL_VERSION: 6.12.122
   WIFI_FIRMWARE: "20261117"
   CONFIG_FILE: rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config
@@ -27,7 +30,11 @@ env:
   MODEM_FEED: https://github.com/fildunsky/luci-app-5gmodem.git
   CARBON_REPO: https://github.com/mrjoechen/luci-theme-carbon.git
 
+  NETMONITOR_REPO: https://github.com/de-quenx/luci-app-netmonitor.git
+  NETMONITOR_COMMIT: 226ed4d1b7a7eb93fd9e5e1c1e6eae677a0f69b1
+
   PACKAGES: >-
+    luci-app-netmonitor luci-compat bash
     luci-app-5gmodem luci-theme-carbon
     vnstat2 vnstati2 coreutils coreutils-stat
     luci-proto-qmi luci-proto-mbim uqmi umbim
@@ -113,6 +120,22 @@ jobs:
             target/linux/generic/kernel-6.12)
           echo "Kernel: 6.12$PATCH"
           test "6.12$PATCH" = "$KERNEL_VERSION"
+
+      # Driver MTK dari chasey-dev, ditambah commit rilis resmi
+      # (nomor versi, repo paket, dan feeds yang dikunci).
+      - name: Jadikan rilis 25.12.3
+        working-directory: immortalwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git fetch -q --depth 2 "$RELEASE_REPO" "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$RELEASE_COMMIT"
+
+          git diff "$RELEASE_COMMIT~1" "$RELEASE_COMMIT" | git apply --3way
+
+          grep -F '25.12.3' include/version.mk
+          cat feeds.conf.default
 
       - name: Pulihkan cache
         uses: actions/cache/restore@v4
@@ -209,7 +232,7 @@ jobs:
       # PAKET CUSTOM
       # ============================================================
 
-      - name: Tambah tema Carbon
+      - name: Tambah tema Carbon dan Netmonitor
         working-directory: immortalwrt
         shell: bash
         run: |
@@ -225,6 +248,10 @@ jobs:
             package/custom/luci-theme-carbon
 
           rm -rf package/custom/luci-theme-carbon/.git
+
+          git clone "$NETMONITOR_REPO" "$SRC/netmonitor"
+          git -C "$SRC/netmonitor" checkout -q --detach "$NETMONITOR_COMMIT"
+          cp -a "$SRC/netmonitor/luci-app-netmonitor" package/custom/
 
           for dir in package/custom/*; do
             test -f "$dir/Makefile" || {
@@ -323,6 +350,9 @@ jobs:
           sed -i -E '/^(# )?CONFIG_TARGET_ROOTFS_INITRAMFS[ =]/d' .config
           echo 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' >> .config
 
+          # Nomor versi mengikuti rilis, bukan isi file config lama.
+          sed -i -E '/^(# )?CONFIG_(VERSION_NUMBER|VERSION_CODE|VERSION_REPO)[ =]/d' .config
+
           make defconfig
 
           grep -q '^CONFIG_TARGET_ROOTFS_INITRAMFS=y$' .config
@@ -350,8 +380,8 @@ jobs:
           grep -q '^CONFIG_MTK_MT_WIFI_DRIVER_VERSION_7673=y$' .config
           grep -q "^CONFIG_MTK_MT_WIFI_MT7981_$WIFI_FIRMWARE=y$" .config
 
-          if grep -E '^CONFIG_PACKAGE_(luci-app-netmonitor|netdata)=y' .config; then
-            echo "::error::netmonitor/netdata masih terpilih."
+          if grep -E '^CONFIG_PACKAGE_netdata=y' .config; then
+            echo "::error::netdata masih terpilih."
             exit 1
           fi
 
@@ -591,6 +621,7 @@ jobs:
             echo "Profile: $DEVICE"
             echo "Source: $SOURCE_REPO"
             echo "Commit: $SOURCE_COMMIT"
+            echo "Rilis: ImmortalWrt $RELEASE_TAG"
             echo "DTS base: mt7981b-cmcc-rax3000me"
             echo "NAND: sudah digabung ke DTB dasar (overlay dikosongkan)"
             echo "USB XHCI: $USB_XHCI"
@@ -619,7 +650,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: RAX3000Me-6.12.122-log-gagal
+          name: RAX3000Me-25.12.3-log-gagal
           path: |
             compile.log
             fit-list.txt
@@ -651,7 +682,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: RAX3000Me-6.12.122-NAND-USB3
+          name: RAX3000Me-25.12.3-NAND-USB3
           path: output/*
           if-no-files-found: error
           compression-level: 0
@@ -661,13 +692,14 @@ jobs:
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: RAX3000Me-6.12.122-${{ github.run_number }}
-          name: ImmortalWrt 25.12 RAX3000Me NAND (kernel 6.12.122)
+          tag_name: RAX3000Me-25.12.3-${{ github.run_number }}
+          name: ImmortalWrt 25.12.3 RAX3000Me NAND (kernel 6.12.122)
           body: |
             Firmware khusus CMCC RAX3000Me NAND.
 
             Source:
             chasey-dev/immortalwrt-mt798x-rebase (25.12)
+            + rilis ImmortalWrt v25.12.3
 
             Commit:
             ${{ env.SOURCE_COMMIT }}
@@ -702,6 +734,7 @@ jobs:
             Monitoring:
             - vnStat2
             - vnstati2
+            - Netmonitor (de-quenx)
 
             Default LAN:
             192.168.2.1
