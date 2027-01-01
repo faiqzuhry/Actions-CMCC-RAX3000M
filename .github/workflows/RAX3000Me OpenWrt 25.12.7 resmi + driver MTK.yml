@@ -34,9 +34,6 @@ env:
   # Hanya file driver MTK (asal: chasey-dev) yang diambil dari commit ini.
   MTK_REPO: https://github.com/shiyu1314/openwrt-source
   MTK_SHA: 91cb095ec4fb7f29d81a276170c86e95a9086d6c
-  # Paket mt_wifi diambil dari source yang sudah berhasil build (ImmortalWrt 25.12.3).
-  WIFI_REPO: https://github.com/chasey-dev/immortalwrt-mt798x-rebase.git
-  WIFI_SHA: 907179cbd514dc1eb4e23b9f31908fe651c57e62
   KERNEL_VERSION: 6.12.122
   WIFI_FIRMWARE: "20261117"
   LAN_IP: ${{ inputs.OP_IP }}
@@ -63,7 +60,7 @@ env:
     luci-proto-qmi luci-proto-mbim usbutils block-mount
     kmod-conninfra kmod-mt_wifi kmod-warp kmod-mediatek_hnat
     mtwifi-cfg-ucode luci-app-mtwifi-cfg luci-app-turboacc-mtk
-    mtk-smp l1util hnat-detect wifi-dats iwinfo-ucode
+    mtk-smp l1util hnat-detect wifi-dats iwinfo-ucode kmod-nft-fullcone
 
   MAKE_JOBS: 4
   CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -144,6 +141,17 @@ jobs:
             target/linux/mediatek/filogic/base-files/etc/hotplug.d/net; do
             copy_new "$d"
           done
+          # Fullcone NAT, wajib untuk TurboACC.
+          for d in package/emortal/nft-fullcone \
+            package/network/utils/nftables/patches \
+            package/libs/libnftnl/patches \
+            package/network/config/firewall4/patches; do
+            copy_new "$d"
+          done
+          for f in package/network/utils/nftables/Makefile \
+            package/libs/libnftnl/Makefile; do
+            cp -a "$MTK/$f" "$f"
+          done
           # File resmi yang memang harus diganti agar driver mt_wifi bekerja.
           for f in package/kernel/linux/modules/netdevices.mk \
             package/network/config/netifd/files/lib/netifd/utils.uc \
@@ -155,19 +163,9 @@ jobs:
             cp -a "$MTK/$f" "$f"
           done
 
-          # Ganti paket mt_wifi dengan versi chasey-dev.
-          WIFI="$GITHUB_WORKSPACE/wifi-src"
-          D=package/mtk/drivers/mt_wifi
-          git init -q "$WIFI"
-          git -C "$WIFI" fetch -q --depth 1 "$WIFI_REPO" "$WIFI_SHA"
-          git -C "$WIFI" checkout -q FETCH_HEAD
-          test -f "$WIFI/$D/Makefile"
-          echo "===== PERBEDAAN mt_wifi ====="
-          diff -ru "$D" "$WIFI/$D" || true
-          rm -rf "$D"
-          cp -a "$WIFI/$D" "$D"
-
           test -f package/mtk/drivers/mt_wifi/Makefile
+          # Versi terbaru memuat patch perbaikan, termasuk kernel panic.
+          test -f package/mtk/drivers/mt_wifi/patches-7673/045-fix-kernel-panic.patch
           git status --short | grep '^ M'
 
       - name: Pulihkan cache
@@ -297,8 +295,11 @@ jobs:
             "CONFIG_TARGET_mediatek_filogic_DEVICE_$DEVICE=y" \
             'CONFIG_DEVEL=y' > .config
 
-          grep -E '^CONFIG_(MTK_|WARP_|CONNINFRA_|WED_|first_card)' \
-            "$GITHUB_WORKSPACE/mtk-port/defconfig/mt7981-ax3000.config" >> .config
+          # Baris "# CONFIG_... is not set" wajib ikut. Tanpa itu opsi seperti
+          # PRE_CAL menyala sendiri dan mt_wifi gagal di-compile.
+          DEFCONFIG="$GITHUB_WORKSPACE/mtk-port/defconfig/mt7981-ax3000.config"
+          grep -E '^(# )?CONFIG_(MTK_|WARP_|CONNINFRA_|WED_|first_card)' \
+            "$DEFCONFIG" >> .config
 
           for pkg in $PACKAGES $CUSTOM_PLUGINS; do
             echo "CONFIG_PACKAGE_$pkg=y" >> .config
@@ -329,6 +330,17 @@ jobs:
           chmod 0755 files/etc/uci-defaults/99-zz-custom
 
           make defconfig
+
+          BAD=0
+          for opt in $(sed -nE \
+            's/^# (CONFIG_(MTK|WARP|CONNINFRA|WED)_[A-Za-z0-9_]+) is not set$/\1/p' \
+            "$DEFCONFIG"); do
+            if grep -qE "^$opt=(y|m)$" .config; then
+              echo "::error::Opsi driver seharusnya mati: $opt"
+              BAD=1
+            fi
+          done
+          test "$BAD" = 0
 
           grep -q "^CONFIG_TARGET_mediatek_filogic_DEVICE_$DEVICE=y$" .config
           grep -q '^CONFIG_TARGET_ROOTFS_INITRAMFS=y$' .config
@@ -521,7 +533,8 @@ jobs:
           MANIFEST=$(find "$DIR" -maxdepth 1 -name '*.manifest' -print -quit)
           test -n "$MANIFEST"
           for pkg in luci-theme-carbon luci-app-netmonitor luci-app-5gmodem \
-            luci-app-turboacc-mtk block-mount kmod-usb3 kmod-mt_wifi uhttpd; do
+            luci-app-turboacc-mtk kmod-nft-fullcone block-mount kmod-usb3 \
+            kmod-mt_wifi uhttpd; do
             grep -q "^$pkg " "$MANIFEST" || {
               echo "::error::Tidak ada di firmware: $pkg"
               exit 1
@@ -582,7 +595,6 @@ jobs:
             echo "Source: $SOURCE_REPO ($SOURCE_REF)"
             echo "Commit: $SOURCE_COMMIT"
             echo "Driver MTK diambil dari: $MTK_REPO $MTK_SHA"
-            echo "Paket mt_wifi dari: $WIFI_REPO $WIFI_SHA"
             echo "Kernel: $KERNEL_VERSION"
             echo "Wi-Fi: mt_wifi 7.6.7.3, firmware $WIFI_FIRMWARE"
             echo "NAND: digabung ke DTB dasar (overlay dikosongkan)"
