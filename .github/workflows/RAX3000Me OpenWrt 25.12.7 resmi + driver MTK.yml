@@ -59,7 +59,7 @@ env:
     libqmi libmbim uqmi umbim comgt usb-modeswitch
     luci-proto-qmi luci-proto-mbim usbutils block-mount
     kmod-conninfra kmod-mt_wifi kmod-warp kmod-mediatek_hnat
-    mtwifi-cfg-ucode luci-app-mtwifi-cfg
+    mtwifi-cfg-ucode luci-app-mtwifi-cfg luci-app-turboacc-mtk
     mtk-smp l1util hnat-detect wifi-dats iwinfo-ucode
 
   MAKE_JOBS: 4
@@ -297,7 +297,7 @@ jobs:
           sed -i "s/192\.168\.1\.1/$LAN_IP/g" \
             package/base-files/files/bin/config_generate
 
-          # Tema Carbon dan waktu Jakarta, diterapkan saat boot pertama.
+          # Tema Carbon, waktu Jakarta, dan auto mount USB saat boot pertama.
           mkdir -p files/etc/uci-defaults
           cat > files/etc/uci-defaults/99-zz-custom <<'EOF'
           #!/bin/sh
@@ -306,6 +306,9 @@ jobs:
           uci -q set system.@system[0].zonename='Asia/Jakarta'
           uci -q set system.@system[0].timezone='WIB-7'
           uci -q commit system
+          uci -q set fstab.@global[0].anon_mount='1'
+          uci -q set fstab.@global[0].auto_mount='1'
+          uci -q commit fstab
           exit 0
           EOF
           chmod 0755 files/etc/uci-defaults/99-zz-custom
@@ -503,7 +506,7 @@ jobs:
           MANIFEST=$(find "$DIR" -maxdepth 1 -name '*.manifest' -print -quit)
           test -n "$MANIFEST"
           for pkg in luci-theme-carbon luci-app-netmonitor luci-app-5gmodem \
-            kmod-usb3 kmod-mt_wifi uhttpd; do
+            luci-app-turboacc-mtk block-mount kmod-usb3 kmod-mt_wifi uhttpd; do
             grep -q "^$pkg " "$MANIFEST" || {
               echo "::error::Tidak ada di firmware: $pkg"
               exit 1
@@ -568,6 +571,7 @@ jobs:
             echo "Wi-Fi: mt_wifi 7.6.7.3, firmware $WIFI_FIRMWARE"
             echo "NAND: digabung ke DTB dasar (overlay dikosongkan)"
             echo "Web server: uHTTPd, tema Carbon, zona waktu Asia/Jakarta"
+            echo "Fitur: Turbo ACC MTK, auto mount USB"
             echo "LAN IP: $LAN_IP"
             echo "Author: $OP_AUTHOR"
             echo "Build date: $(date '+%Y-%m-%d %H:%M %Z')"
