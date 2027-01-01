@@ -45,6 +45,7 @@ env:
     kmod-usb-wdm kmod-conninfra kmod-mt_wifi
     kmod-usb3 kmod-usb-storage kmod-usb-storage-uas
     kmod-usb-serial-wwan usbutils block-mount
+    kmod-usb-net-cdc-ncm kmod-fs-ext4 kmod-fs-exfat
 
   MAKE_JOBS: 4
   CCACHE_DIR: ${{ github.workspace }}/.ccache
