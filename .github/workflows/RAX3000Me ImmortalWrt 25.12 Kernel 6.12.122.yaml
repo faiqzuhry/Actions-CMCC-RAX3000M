@@ -26,6 +26,7 @@ env:
   WIFI_FIRMWARE: "20261117"
   CONFIG_FILE: rax3000m/immortalwrt-chasey/rax3000m-imoutowrt.config
   LAN_IP: 192.168.2.1
+  MODEL_NAME: CMCC RAX3000Me build by Faiqzuhry
 
   MODEM_FEED: https://github.com/fildunsky/luci-app-5gmodem.git
   CARBON_REPO: https://github.com/mrjoechen/luci-theme-carbon.git
@@ -184,6 +185,16 @@ jobs:
           for target, body in parts:
               merged += "\n&%s {\n%s};\n" % (target, body)
           base.write_text(base.read_text() + "\n" + merged)
+
+          # Hanya nama model. "compatible" tetap, jadi sysupgrade tidak berubah.
+          import os
+          src = base.read_text()
+          src, count = re.subn(
+              r'model = "CMCC RAX3000Me";',
+              lambda m: 'model = "%s";' % os.environ["MODEL_NAME"], src)
+          if count != 1:
+              raise SystemExit("Nama model di DTS berubah, build dihentikan")
+          base.write_text(src)
 
           # U-Boot tetap meminta konfigurasi "...rax3000m-nand", jadi
           # overlay-nya dipertahankan tetapi dikosongkan.
@@ -521,6 +532,11 @@ jobs:
 
           fdtget "$GITHUB_WORKSPACE/base.dtb" /chosen rootdisk >/dev/null || {
             echo "::error::rootdisk tidak ada di DTB dasar."
+            exit 1
+          }
+
+          test "$(fdtget -t s "$GITHUB_WORKSPACE/base.dtb" / model)" = "$MODEL_NAME" || {
+            echo "::error::Nama model belum berubah."
             exit 1
           }
 
